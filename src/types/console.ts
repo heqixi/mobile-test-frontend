@@ -1,0 +1,142 @@
+/**
+ * 前端视图模型（自包含，不依赖 vitest-all-platforms-demo）。
+ *
+ * 与后端 CaseRun / Agent / Executor 契约对齐；
+ * 部分字段为 UI 兼容层（旧 OrchestratorSession 形状），便于面板少改。
+ */
+
+/** 用例摘要（对齐 GET /api/cases） */
+export interface CaseSummary {
+  caseId: string;
+  title: string;
+  priority: string;
+  stepCount: number;
+}
+
+/** 用例步骤（对齐 CaseDefinition.steps，content ≡ intent） */
+export interface CaseStepView {
+  order: number;
+  content: string;
+  stepId?: string;
+}
+
+/** UI 运行模式（阶段一后端 CaseRun 无此字段；前端本地保存） */
+export type RunMode = 'auto' | 'step' | 'paused' | 'manual' | 'vitest';
+
+/**
+ * 会话视图 —— 由 CaseRun 映射而来。
+ * 面板仍读 sessionId / stepCursor / awaitingApproval 等字段。
+ */
+export interface OrchestratorSession {
+  /** 对应 CaseRun.runId */
+  sessionId: string;
+  caseId?: string;
+  currentStepId?: string;
+  stepCursor: number;
+  runMode: RunMode;
+  status: 'idle' | 'running' | 'paused' | 'step_pending' | 'completed' | 'failed';
+  awaitingApproval: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 步骤上下文条目（阶段一后端无 Context；UI 用空结构占位） */
+export interface StepContextEntry {
+  tags?: string[];
+  note?: string;
+  promptOverrides?: Record<string, string>;
+  artifacts?: Record<string, string>;
+  snapshots?: Record<string, Record<string, unknown>>;
+  verdict?: 'passed' | 'failed' | 'skipped' | 'pending';
+  lastRunAt?: string;
+}
+
+/** Case 静态上下文占位（阶段一不接入后端） */
+export interface CaseStaticContext {
+  version: '0.1';
+  caseId: string;
+  updatedAt?: string;
+  brainHints?: string[];
+  steps?: Record<string, StepContextEntry>;
+}
+
+/** TestLoop 状态面板用（由 InstructionResult / CaseRun 粗映射） */
+export interface TestLoopStatus {
+  phase?: string;
+  reason?: string;
+  verdict?: string;
+  sessionId?: string;
+  caseId?: string;
+  stepOrder?: number;
+  stepId?: string;
+  prompt?: string;
+  preSnapshot?: Record<string, unknown>;
+  postSnapshot?: Record<string, unknown>;
+  act?: unknown;
+  judge?: { pass?: boolean; reason?: string };
+}
+
+/** 后端 CaseRun（与 mobile-test-backend domain-case 对齐） */
+export interface CaseRunDto {
+  runId: string;
+  caseId: string;
+  stepCursor: number;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'aborted';
+  stepResults: Array<{
+    stepId: string;
+    order: number;
+    verdict: 'passed' | 'failed' | 'skipped' | 'pending';
+    episodeId?: string;
+    satisfied?: boolean;
+    reason?: string;
+    finishedAt?: string;
+    attempts?: number;
+  }>;
+  activeEpisodeId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 后端 InstructionResult */
+export interface InstructionResultDto {
+  episodeId: string;
+  instructionId: string;
+  satisfied: boolean;
+  reason: string;
+  status: 'completed' | 'failed' | 'aborted' | 'timeout';
+  turns: unknown[];
+  finishedAt: string;
+}
+
+/** 后端 CaseDefinition */
+export interface CaseDefinitionDto {
+  caseId: string;
+  title: string;
+  preconditions?: string;
+  steps: Array<{ stepId: string; order: number; intent: string }>;
+  expected: string[];
+  priority: string;
+  categories: string[];
+}
+
+/** 编译产出的 Instruction（对齐 domain-agent） */
+export interface InstructionDto {
+  instructionId: string;
+  expectation: string | unknown;
+  preconditions?: string | unknown;
+  hints?: string[];
+  tools?: unknown;
+  timeoutMs?: number;
+  metadata?: Record<string, unknown>;
+}
+
+/** POST /api/cases/:caseId/compile 单项 */
+export interface CompileCaseItemDto {
+  step: { stepId: string; order: number; intent: string };
+  instruction: InstructionDto;
+}
+
+export interface CompileCaseResponseDto {
+  caseId: string;
+  items: CompileCaseItemDto[];
+}
