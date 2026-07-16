@@ -837,11 +837,267 @@
   padding-top: 12px;
 }
 
-.omc-instruction-connector .omc-connector-row {
+.omc-instruction-connector .omc-connector-row,
+.omc-case-library .omc-connector-row {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   align-items: flex-end;
+}
+
+.omc-case-library .omc-connector-row .omc-field {
+  flex: 1;
+  min-width: 220px;
+}
+
+.omc-case-library-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.omc-case-library-header h3 {
+  margin: 0 0 10px;
+}
+
+.omc-case-library-block {
+  border-top: 1px solid #e5e7eb;
+  padding-top: 14px;
+}
+
+.omc-case-library-block-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.omc-case-library-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.omc-case-library-block-head .omc-case-library-block-title {
+  margin: 0;
+}
+
+.omc-library-cases-split {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.3fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.omc-library-case-preview {
+  min-width: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fafafa;
+}
+
+.omc-library-case-preview-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.omc-library-case-json {
+  max-height: 420px;
+  overflow: auto;
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  .omc-library-cases-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.omc-library-list-stack {
+  max-height: none;
+}
+
+.omc-instruction-formatted-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.omc-instruction-formatted-context {
+  margin: 0 0 4px;
+}
+
+.omc-instruction-formatted-card {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fafafa;
+}
+
+.omc-instruction-formatted-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.omc-library-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr);
+  gap: 12px;
+  margin-top: 12px;
+  align-items: start;
+}
+
+.omc-library-layout-case {
+  grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.4fr);
+}
+
+.omc-library-left {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.omc-library-case-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.omc-library-case-row .omc-step-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.omc-library-compile-btn {
+  align-self: center;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.omc-library-case-title {
+  margin: 0 0 8px;
+}
+
+.omc-library-instructions {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fafafa;
+}
+
+.omc-library-instructions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.omc-library-instructions-head h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.omc-library-instruction-editors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.omc-library-instruction-item {
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: #fff;
+}
+
+.omc-library-instruction-item summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.omc-json-doc {
+  margin-top: 10px;
+}
+
+.omc-json-doc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.omc-segmented {
+  display: inline-flex;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.omc-segmented button {
+  border: 0;
+  background: #fff;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.omc-segmented button.active {
+  background: #111827;
+  color: #fff;
+}
+
+.omc-json-doc-preview {
+  max-height: 480px;
+  overflow: auto;
+  margin: 0;
+}
+
+.omc-json-raw-editor {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 8px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.omc-json-tree-editor {
+  margin-top: 8px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 8px;
+  background: #fff;
+}
+
+.omc-library-list {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+}
+
+.omc-library-detail {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .omc-library-layout {
+    grid-template-columns: 1fr;
+  }
 }
 
 .omc-instruction-queue {
