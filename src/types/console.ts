@@ -127,8 +127,58 @@ export interface AgentInstructionEntry {
   instruction: InstructionDto;
   /** UI 标签，如「#2 打开设置」——非 Agent 语义 */
   label: string;
-  /** 导入来源说明（case 编译 / JSON），非领域依赖 */
+  /** 导入来源说明（case 编译 / JSON），非 Agent 语义 */
   sourceHint?: string;
+}
+
+/** DataConnector 外部用例库 */
+export interface ConnectedCaseSummaryDto {
+  caseId: string;
+  title: string;
+  path?: string[];
+  priority?: string;
+  hasCompiled: boolean;
+}
+
+export interface ConnectedCaseOutlineDto {
+  caseId: string;
+  title: string;
+  path?: string[];
+  preconditions?: string;
+  stepsPreview?: string;
+  expectedPreview?: string;
+  priority?: string;
+  hasCompiled: boolean;
+  instructionCount?: number;
+}
+
+export interface ConnectedCaseDetailDto {
+  caseId: string;
+  title: string;
+  path?: string[];
+  preconditions?: string;
+  stepsText: string;
+  expectedText: string;
+  priority?: string;
+  hasCompiled: boolean;
+  /** 业务源原始列名字段 */
+  sourceFields?: Record<string, string>;
+  compileInput: {
+    caseText: string;
+    metadata?: Record<string, unknown>;
+  };
+}
+
+export interface ConnectedCompiledBundleDto {
+  caseId: string;
+  instructions: InstructionDto[];
+  compiledAt?: string;
+  sourceTag?: string;
+}
+
+export interface ConnectorStatusDto {
+  connected: boolean;
+  source: { sourceId: string; displayName: string } | null;
 }
 
 /** 单条 Instruction 在 Agent 面板上的运行态 */
