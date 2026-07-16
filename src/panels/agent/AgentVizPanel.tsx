@@ -5,6 +5,7 @@ import type {
   InstructionDto,
   InstructionResultDto,
 } from '../../types/console';
+import { AgentStatusBar } from './AgentStatusBar';
 
 type Props = {
   agentOk: boolean | null;
@@ -105,46 +106,14 @@ function AgentStatusSection(props: {
   activeInstructionId: string | null;
   loading: boolean;
 }) {
-  const { agentOk, agentHealth, activeInstructionId, loading } = props;
-  const phase = loading
-    ? 'running'
-    : agentOk === false
-      ? 'offline'
-      : agentOk
-        ? 'ready'
-        : 'unknown';
-
   return (
-    <section className="omc-section">
-      <h3>Agent 状态</h3>
-      <div className="omc-case-meta">
-        <span className={`omc-phase-badge phase-${phase}`}>{phase}</span>
-        {agentHealth?.openCodeUrl && (
-          <span>
-            OpenCode <code>{agentHealth.openCodeUrl}</code>
-            {agentHealth.llmReachable === false && (
-              <span className="omc-fail"> unreachable</span>
-            )}
-            {agentHealth.llmReachable === true && (
-              <span className="omc-pass"> up</span>
-            )}
-          </span>
-        )}
-        {agentHealth?.openCodeVersion && (
-          <span>ver {agentHealth.openCodeVersion}</span>
-        )}
-        {activeInstructionId && (
-          <span>
-            active <code>{activeInstructionId.slice(0, 8)}…</code>
-          </span>
-        )}
-      </div>
-      {agentHealth?.message && (
-        <p className="omc-muted" style={{ marginTop: 8 }}>
-          {agentHealth.message}
-        </p>
-      )}
-    </section>
+    <AgentStatusBar
+      variant="section"
+      agentOk={props.agentOk}
+      agentHealth={props.agentHealth}
+      activeInstructionId={props.activeInstructionId}
+      loading={props.loading}
+    />
   );
 }
 
