@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentClient } from '../api/agent/client';
 import { caseClient } from '../api/case/client';
+import { LIBRARY_BASE } from '../api/config';
 import { executorClient } from '../api/executor/client';
 import { healthClient } from '../api/health';
 import { stubClient } from '../api/stubs';
@@ -16,6 +17,12 @@ import type {
   CaseStaticContext,
   CaseSummary,
   CompileCaseItemDto,
+  ConnectedCaseDetailDto,
+  ConnectedCaseOutlineDto,
+  ConnectedCaseSummaryDto,
+  ConnectedCompiledBundleDto,
+  ConnectorStatusDto,
+  InstructionDto,
   InstructionResultDto,
   OrchestratorSession,
   RunMode,
@@ -234,6 +241,29 @@ export function useOrchestrator() {
   const [connectorCaseId, setConnectorCaseId] = useState('');
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentLoading, setAgentLoading] = useState(false);
+
+  const [libraryStatus, setLibraryStatus] = useState<ConnectorStatusDto | null>(
+    null,
+  );
+  const [libraryUrl, setLibraryUrl] = useState(LIBRARY_BASE);
+  const [libraryList, setLibraryList] = useState<ConnectedCaseSummaryDto[]>(
+    [],
+  );
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [librarySelectedId, setLibrarySelectedId] = useState<string | null>(
+    null,
+  );
+  const [libraryOutline, setLibraryOutline] =
+    useState<ConnectedCaseOutlineDto | null>(null);
+  const [libraryDetail, setLibraryDetail] =
+    useState<ConnectedCaseDetailDto | null>(null);
+  const [libraryCaseJson, setLibraryCaseJson] =
+    useState<ConnectedCaseDetailDto | null>(null);
+  const [libraryInstructions, setLibraryInstructions] = useState<
+    InstructionDto[]
+  >([]);
+  const [libraryCompiledCount, setLibraryCompiledCount] = useState(0);
+
   const [agentChatMessages, setAgentChatMessages] = useState<
     AgentChatMessage[]
   >([]);
@@ -416,6 +446,234 @@ export function useOrchestrator() {
     session?.caseId,
     applyImportedEntries,
   ]);
+
+  const refreshLibraryList = useCallback(async () => {
+    const list = await caseClient.connectorList({
+      q: libraryQuery.trim() || undefined,
+    });
+    setLibraryList(list);
+  }, [libraryQuery]);
+
+  const refreshLibraryStatus = useCallback(async () => {
+    try {
+      const st = await caseClient.connectorStatus();
+      setLibraryStatus(st);
+      if (st.connected) {
+        await refreshLibraryList();
+      } else {
+        setLibraryList([]);
+        setLibrarySelectedId(null);
+        setLibraryOutline(null);
+        setLibraryDetail(null);
+        setLibraryCaseJson(null);
+        setLibraryInstructions([]);
+        setLibraryCompiledCount(0);
+      }
+    } catch {
+      setLibraryStatus({ connected: false, source: null });
+    }
+  }, [refreshLibraryList]);
+
+  const connectCaseLibrary = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const st = await caseClient.connectorConnect({
+        baseUrl: libraryUrl.trim() || LIBRARY_BASE,
+      });
+      setLibraryStatus(st);
+      await refreshLibraryList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [libraryUrl, refreshLibraryList]);
+
+  const disconnectCaseLibrary = useCallback(async () => {
+    setLoading(true);
+    try {
+      const st = await caseClient.connectorDisconnect();
+      setLibraryStatus(st);
+      setLibraryList([]);
+      setLibrarySelectedId(null);
+      setLibraryOutline(null);
+      setLibraryDetail(null);
+      setLibraryCaseJson(null);
+      setLibraryInstructions([]);
+      setLibraryCompiledCount(0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const applyCompiledBundle = useCallback(
+    (bundle: ConnectedCompiledBundleDto | { empty: true }) => {
+      if ('empty' in bundle && bundle.empty) {
+        setLibraryInstructions([]);
+        setLibraryCompiledCount(0);
+        return;
+      }
+      const compiled = bundle as ConnectedCompiledBundleDto;
+      setLibraryInstructions(
+        compiled.instructions.map((i: InstructionDto) => ({ ...i })),
+      );
+      setLibraryCompiledCount(compiled.instructions.length);
+    },
+    [],
+  );
+
+  const selectLibraryCase = useCallback(async (caseId: string) => {
+    setLibrarySelectedId(caseId);
+    setLoading(true);
+    setError(null);
+    try {
+      const [outline, detail, compiled] = await Promise.all([
+        caseClient.connectorOutline(caseId),
+        caseClient.connectorCase(caseId),
+        caseClient.connectorCompiled(caseId),
+      ]);
+      setLibraryOutline(outline);
+      setLibraryDetail(detail);
+      setLibraryCaseJson(detail);
+      applyCompiledBundle(compiled);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [applyCompiledBundle]);
+
+  const compileLibraryCase = useCallback(
+    async (caseId: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const bundle = await caseClient.connectorCompile(caseId);
+        if (librarySelectedId === caseId) {
+          setLibraryOutline((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  hasCompiled: true,
+                  instructionCount: bundle.instructions?.length,
+                }
+              : prev,
+          );
+          setLibraryDetail((prev) =>
+            prev ? { ...prev, hasCompiled: true } : prev,
+          );
+          applyCompiledBundle(bundle);
+        }
+        await refreshLibraryList();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [librarySelectedId, applyCompiledBundle, refreshLibraryList],
+  );
+
+  const updateLibraryCaseJson = useCallback((next: unknown) => {
+    const detail = next as ConnectedCaseDetailDto;
+    setLibraryCaseJson(detail);
+    setLibraryDetail(detail);
+  }, []);
+
+  const updateLibraryInstruction = useCallback(
+    (index: number, next: InstructionDto) => {
+      setLibraryInstructions((prev) => {
+        const copy = [...prev];
+        copy[index] = next;
+        return copy;
+      });
+    },
+    [],
+  );
+
+  const saveLibraryCompiled = useCallback(async () => {
+    if (!librarySelectedId || libraryInstructions.length === 0) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const bundle = await caseClient.connectorSyncCompiled(librarySelectedId, {
+        caseId: librarySelectedId,
+        instructions: libraryInstructions,
+        compiledAt: new Date().toISOString(),
+        sourceTag: 'panel-edit',
+      });
+      applyCompiledBundle(bundle);
+      setLibraryOutline((prev) =>
+        prev
+          ? {
+              ...prev,
+              hasCompiled: true,
+              instructionCount: bundle.instructions.length,
+            }
+          : prev,
+      );
+      setLibraryDetail((prev) =>
+        prev ? { ...prev, hasCompiled: true } : prev,
+      );
+      await refreshLibraryList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    librarySelectedId,
+    libraryInstructions,
+    applyCompiledBundle,
+    refreshLibraryList,
+  ]);
+
+  const persistLibraryRule = useCallback(async () => {
+    if (!librarySelectedId) return;
+    await compileLibraryCase(librarySelectedId);
+  }, [librarySelectedId, compileLibraryCase]);
+
+  const loadLibraryInstructions = useCallback(async () => {
+    if (!librarySelectedId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      let instructions = libraryInstructions;
+      if (instructions.length === 0) {
+        const compiled = await caseClient.connectorCompiled(librarySelectedId);
+        if ('empty' in compiled && compiled.empty) {
+          setError('该用例尚无已编译 Instruction，请先编译');
+          return;
+        }
+        instructions = (compiled as ConnectedCompiledBundleDto).instructions;
+      }
+      const title = libraryOutline?.title ?? librarySelectedId;
+      applyImportedEntries(
+        instructions.map((instruction, i) => ({
+          instruction,
+          label: `${title}${instructions.length > 1 ? ` #${i + 1}` : ''}`,
+          sourceHint: `library:${librarySelectedId}`,
+        })),
+      );
+      setAgentChatFocus(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    librarySelectedId,
+    libraryOutline?.title,
+    libraryInstructions,
+    applyImportedEntries,
+  ]);
+
+  useEffect(() => {
+    void refreshLibraryStatus();
+  }, [refreshLibraryStatus]);
 
   const clearAgentInstructions = useCallback(() => {
     setAgentEntries([]);
@@ -952,6 +1210,28 @@ export function useOrchestrator() {
     importInstructionsFromCase,
     importInstructionsFromCompiled,
     clearAgentInstructions,
+    libraryStatus,
+    libraryUrl,
+    setLibraryUrl,
+    libraryList,
+    libraryQuery,
+    setLibraryQuery,
+    librarySelectedId,
+    libraryOutline,
+    libraryDetail,
+    libraryCaseJson,
+    libraryInstructions,
+    libraryCompiledCount,
+    connectCaseLibrary,
+    disconnectCaseLibrary,
+    refreshLibraryList,
+    selectLibraryCase,
+    compileLibraryCase,
+    updateLibraryCaseJson,
+    updateLibraryInstruction,
+    saveLibraryCompiled,
+    persistLibraryRule,
+    loadLibraryInstructions,
     runSelectedInstruction,
     runAllInstructions,
     stopAgent,
