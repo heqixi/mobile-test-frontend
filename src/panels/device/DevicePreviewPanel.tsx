@@ -1,39 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { executorClient } from '../../api/executor/client';
-import type { StepResult } from '../../api/types';
 import { ScrcpyPreview } from '../../scrcpy/ScrcpyPreview';
-import type { OrchestratorSession } from '../../types/console';
-import { PlaygroundChatPanel } from './PlaygroundChatPanel';
 
 interface Props {
   scrcpyOk: boolean | null;
   scrcpyUrl: string;
   playgroundOk: boolean | null;
-  playgroundUrl: string;
   executorOk: boolean | null;
   deviceId?: string | null;
   pausePolling?: boolean;
-  session: OrchestratorSession | null;
-  steps: Array<{ order: number; content: string }>;
-  orchestrateLoading: boolean;
-  onOrchestrateNext: (prompt?: string) => Promise<StepResult>;
 }
 
 /**
- * 左侧：Scrcpy 实时预览 | Playground（直接控机 / 编排下一步）。
+ * 左列：Scrcpy / ADB 截图设备预览。
  */
 export function DevicePreviewPanel({
   scrcpyOk,
   scrcpyUrl,
   playgroundOk,
-  playgroundUrl,
   executorOk,
   deviceId,
   pausePolling = false,
-  session,
-  steps,
-  orchestrateLoading,
-  onOrchestrateNext,
 }: Props) {
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
@@ -92,9 +79,9 @@ export function DevicePreviewPanel({
         {deviceId && <span className="omc-device-id">设备: {deviceId}</span>}
       </div>
 
-      <div className="omc-preview-body">
+      <div className="omc-preview-body omc-preview-body-solo">
         {useLiveScrcpy && (
-          <div className="omc-preview-screen">
+          <div className="omc-preview-screen omc-preview-screen-fill">
             <ScrcpyPreview serverUrl={scrcpyUrl} deviceId={deviceId} />
           </div>
         )}
@@ -135,20 +122,10 @@ export function DevicePreviewPanel({
           <div className="omc-preview-fallback">
             <p>
               启动 <code>mobile-test-backend</code> 的{' '}
-              <code>npm run executor:serve</code> 后显示实时预览，并启用右侧
-              Playground 对话。
+              <code>npm run executor:serve</code> 后显示实时预览。
             </p>
           </div>
         )}
-
-        <PlaygroundChatPanel
-          playgroundUrl={playgroundUrl}
-          playgroundOk={playgroundOk}
-          session={session}
-          steps={steps}
-          orchestrateLoading={orchestrateLoading}
-          onOrchestrateNext={onOrchestrateNext}
-        />
       </div>
     </aside>
   );

@@ -1,17 +1,24 @@
 import type { StepResult } from '../../api/types';
-import type { OrchestratorSession } from '../../types/console';
+import { agentClient } from '../../api/agent/client';
+import type {
+  AgentChatMessage,
+  OrchestratorSession,
+} from '../../types/console';
 import { PlaygroundSDK } from '@midscene/playground';
 import { UniversalPlayground } from '@midscene/visualizer';
 import { ConfigProvider, theme } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-
-type SendMode = 'playground' | 'orchestrate';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 interface OrchestrateLogItem {
   id: string;
   role: 'user' | 'system';
   text: string;
   verdict?: string;
+}
+
+interface PlaygroundExternalRun {
+  id: string;
+  command: string;
 }
 
 interface Props {
@@ -22,11 +29,70 @@ interface Props {
   steps?: Array<{ order: number; content: string }>;
   orchestrateLoading?: boolean;
   onOrchestrateNext: (prompt?: string) => Promise<StepResult>;
+  /** Agent Loop SSE → 编排对话流 */
+  agentChatMessages?: AgentChatMessage[];
+  agentLoading?: boolean;
+  agentSseOk?: boolean;
+  onClearAgentChat?: () => void;
+  /** Agent act_nl → UniversalPlayground externalRunRequest */
+  playgroundExternalRun?: PlaygroundExternalRun | null;
+  onPlaygroundExternalRunConsumed?: () => void;
+}
+
+function FoldableText({
+  text,
+  collapsedByDefault = false,
+}: {
+  text: string;
+  collapsedByDefault?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(!collapsedByDefault);
+  const needsFold = collapsedByDefault || text.length > 280;
+  if (!needsFold) {
+    return <pre className="omc-agent-chat-text">{text}</pre>;
+  }
+  const preview =
+    text.length > 160 ? `${text.slice(0, 160).trimEnd()}…` : text;
+  return (
+    <div className="omc-foldable">
+      <pre className="omc-agent-chat-text">{expanded ? text : preview}</pre>
+      <button
+        type="button"
+        className="omc-fold-toggle"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? '收起' : '展开全文'}
+      </button>
+    </div>
+  );
+}
+
+/** 给 Agent 只回传一句话结果，去掉 Midscene dump */
+function summarizePlaygroundResult(raw: unknown): string | null {
+  if (raw == null) return null;
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return t || null;
+  }
+  if (typeof raw !== 'object') return String(raw);
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.result === 'string' && obj.result.trim()) {
+    return obj.result.trim();
+  }
+  if (obj.result && typeof obj.result === 'object') {
+    const inner = obj.result as Record<string, unknown>;
+    if (typeof inner.result === 'string' && inner.result.trim()) {
+      return inner.result.trim();
+    }
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) {
+    return obj.message.trim();
+  }
+  return null;
 }
 
 /**
- * 复用官方 UniversalPlayground（直接控机），
- * 并增加「编排下一步」：走 Console :4100 step/next + 当前 session。
+ * 对话列：直接控机（UniversalPlayground）与编排/Agent SSE 流同时显示。
  */
 export function PlaygroundChatPanel({
   playgroundUrl,
@@ -35,20 +101,97 @@ export function PlaygroundChatPanel({
   steps = [],
   orchestrateLoading = false,
   onOrchestrateNext,
+  agentChatMessages = [],
+  agentLoading = false,
+  agentSseOk = false,
+  onClearAgentChat,
+  playgroundExternalRun = null,
+  onPlaygroundExternalRunConsumed,
 }: Props) {
   const [ready, setReady] = useState(false);
-  const [sendMode, setSendMode] = useState<SendMode>('playground');
   const [orchestratePrompt, setOrchestratePrompt] = useState('');
   const [orchestrateLog, setOrchestrateLog] = useState<OrchestrateLogItem[]>([]);
   const [orchestrateError, setOrchestrateError] = useState<string | null>(null);
+  const [playgroundShare, setPlaygroundShare] = useState(0.48);
+  const [externalRunRequest, setExternalRunRequest] = useState<{
+    id: string;
+    value: { type: string; prompt: string };
+    displayContent: string;
+    reportDisplay: { type: string; prompt: string };
+  } | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const pendingAgentRunIdRef = useRef<string | null>(null);
 
   const playgroundSDK = useMemo(() => {
     if (!playgroundUrl) return null;
-    return new PlaygroundSDK({
+    const sdk = new PlaygroundSDK({
       type: 'remote-execution',
       serverUrl: playgroundUrl,
     });
+    const originalExecute = sdk.executeAction.bind(sdk);
+    sdk.executeAction = async (actionType, value, options) => {
+      const agentRunId = pendingAgentRunIdRef.current;
+      const startedAt = Date.now();
+      try {
+        const result = await originalExecute(actionType, value, options);
+        if (agentRunId) {
+          pendingAgentRunIdRef.current = null;
+          const err =
+            result &&
+            typeof result === 'object' &&
+            result !== null &&
+            'error' in result
+              ? (result as { error?: unknown }).error
+              : undefined;
+          const errorText =
+            typeof err === 'string'
+              ? err
+              : err
+                ? String(err)
+                : undefined;
+          await agentClient
+            .completePlaygroundRun(agentRunId, {
+              ok: !errorText,
+              durationMs: Date.now() - startedAt,
+              result: summarizePlaygroundResult(result),
+              error: errorText,
+            })
+            .catch(() => undefined);
+        }
+        return result;
+      } catch (error) {
+        if (agentRunId) {
+          pendingAgentRunIdRef.current = null;
+          await agentClient
+            .completePlaygroundRun(agentRunId, {
+              ok: false,
+              durationMs: Date.now() - startedAt,
+              error: error instanceof Error ? error.message : String(error),
+            })
+            .catch(() => undefined);
+        }
+        throw error;
+      }
+    };
+    return sdk;
   }, [playgroundUrl]);
+
+  useEffect(() => {
+    if (!playgroundExternalRun?.id || !playgroundExternalRun.command) return;
+    pendingAgentRunIdRef.current = playgroundExternalRun.id;
+    setExternalRunRequest({
+      id: playgroundExternalRun.id,
+      value: { type: 'aiAct', prompt: playgroundExternalRun.command },
+      displayContent: `[Agent] ${playgroundExternalRun.command}`,
+      reportDisplay: {
+        type: 'aiAct',
+        prompt: playgroundExternalRun.command,
+      },
+    });
+    onPlaygroundExternalRunConsumed?.();
+  }, [playgroundExternalRun, onPlaygroundExternalRunConsumed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +211,32 @@ export function PlaygroundChatPanel({
       cancelled = true;
     };
   }, [playgroundSDK, playgroundOk]);
+
+  useEffect(() => {
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [agentChatMessages, orchestrateLog]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!dragging.current || !splitRef.current) return;
+      const rect = splitRef.current.getBoundingClientRect();
+      const next = (e.clientY - rect.top) / rect.height;
+      setPlaygroundShare(Math.min(0.78, Math.max(0.22, next)));
+    };
+    const onUp = () => {
+      dragging.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   const plannedStep = useMemo(() => {
     if (!session || !steps.length) return null;
@@ -133,183 +302,210 @@ export function PlaygroundChatPanel({
     onOrchestrateNext,
   ]);
 
-  const modeSwitcher = (
-    <div className="omc-send-mode" role="tablist" aria-label="发送模式">
-      <button
-        type="button"
-        role="tab"
-        className="omc-send-mode-btn"
-        aria-selected={sendMode === 'playground'}
-        data-active={sendMode === 'playground'}
-        onClick={() => setSendMode('playground')}
-      >
-        直接控机
-      </button>
-      <button
-        type="button"
-        role="tab"
-        className="omc-send-mode-btn"
-        aria-selected={sendMode === 'orchestrate'}
-        data-active={sendMode === 'orchestrate'}
-        onClick={() => setSendMode('orchestrate')}
-      >
-        编排下一步
-      </button>
-    </div>
-  );
-
-  if (sendMode === 'orchestrate') {
-    return (
-      <div className="omc-playground-chat">
-        <div className="omc-playground-chat-header">
-          <h3>Playground</h3>
-          {modeSwitcher}
-        </div>
-        <p className="omc-orchestrate-hint">
-          {session ? (
-            <>
-              session <code>{session.sessionId.slice(0, 8)}</code>
-              {session.caseId ? (
-                <>
-                  {' '}
-                  · case <code>{session.caseId}</code>
-                </>
-              ) : null}
-              {' '}
-              · cursor {session.stepCursor}
-              {plannedStep ? (
-                <>
-                  {' '}
-                  · 当前步: {plannedStep.content.slice(0, 80)}
-                  {plannedStep.content.length > 80 ? '…' : ''}
-                </>
-              ) : null}
-            </>
-          ) : (
-            <>请先在右侧选择 case 并创建编排会话，再发送。</>
-          )}
-        </p>
-        <div className="omc-orchestrate-log">
-          {orchestrateLog.length === 0 && (
-            <p className="omc-muted">
-              发送后走 Console <code>POST /api/orchestrator/step/next</code>
-              ；留空则使用用例规划步骤。
-            </p>
-          )}
-          {orchestrateLog.map((item) => (
-            <div
-              key={item.id}
-              className="omc-orchestrate-log-item"
-              data-role={item.role}
-              data-verdict={item.verdict}
-            >
-              {item.text}
-            </div>
-          ))}
-        </div>
-        {orchestrateError && <div className="omc-error">{orchestrateError}</div>}
-        <div className="omc-orchestrate-input">
-          <textarea
-            className="omc-prompt"
-            rows={3}
-            value={orchestratePrompt}
-            disabled={!session || orchestrateLoading}
-            placeholder={
-              plannedStep
-                ? `可选：覆盖指令（默认用当前步）\n${plannedStep.content}`
-                : '可选覆盖指令；留空则执行编排规划的下一步'
-            }
-            onChange={(e) => setOrchestratePrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void submitOrchestrate();
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="omc-btn primary"
-            disabled={!session || orchestrateLoading}
-            onClick={() => void submitOrchestrate()}
-          >
-            {orchestrateLoading ? '编排中…' : '编排下一步'}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (playgroundOk !== true || !playgroundSDK) {
-    return (
-      <div className="omc-playground-chat omc-playground-chat-offline">
-        <div className="omc-playground-chat-header">
-          <h3>Playground</h3>
-          {modeSwitcher}
-        </div>
-        <p className="omc-muted">
-          Playground API 未就绪。请确认 <code>npm run executor:serve</code>{' '}
-          已启动（会内嵌 PlaygroundServer :5800）。也可切换到「编排下一步」。
-        </p>
-      </div>
-    );
-  }
-
-  if (!ready) {
-    return (
-      <div className="omc-playground-chat omc-playground-chat-offline">
-        <div className="omc-playground-chat-header">
-          <h3>Playground</h3>
-          {modeSwitcher}
-        </div>
-        <p className="omc-muted">正在连接 Playground…</p>
-      </div>
-    );
-  }
+  const playgroundOnline = playgroundOk === true && playgroundSDK && ready;
 
   return (
-    <div className="omc-playground-chat">
+    <section className="omc-playground-chat">
       <div className="omc-playground-chat-header">
-        <h3>Playground</h3>
-        {modeSwitcher}
+        <h3>对话</h3>
+        <div className="omc-chat-status-row">
+          <span className="omc-playground-status" data-ok={playgroundOnline}>
+            控机 {playgroundOnline ? '就绪' : '离线'}
+          </span>
+          <span className="omc-playground-status" data-ok={agentSseOk}>
+            Agent SSE {agentSseOk ? '已连接' : '未连接'}
+          </span>
+          {agentLoading ? (
+            <span className="omc-muted">Agent 执行中…</span>
+          ) : null}
+        </div>
       </div>
-      <span className="omc-muted omc-playground-url">→ {playgroundUrl}</span>
-      <ConfigProvider
-        theme={{
-          algorithm: theme.defaultAlgorithm,
-          token: { borderRadius: 8 },
-        }}
-      >
-        <UniversalPlayground
-          playgroundSDK={playgroundSDK}
-          dryMode={false}
-          showContextPreview={false}
-          className="omc-universal-playground"
-          branding={{
-            title: 'Device Agent',
-          }}
-          config={{
-            serverMode: true,
-            layout: 'vertical',
-            showVersionInfo: false,
-            showEnvConfigReminder: false,
-            showClearButton: true,
-            showSystemMessageHeader: false,
-            persistMessages: false,
-            enableScrollToBottom: true,
-            deviceType: 'android',
-            promptInputChrome: {
-              variant: 'minimal',
-              placeholder: '用自然语言操作设备，例如：点击底部输入框',
-              primaryActionLabel: '发送',
-            },
-            executionFlow: {
-              collapsible: true,
-              label: '执行过程',
-            },
+
+      <div className="omc-chat-split" ref={splitRef}>
+        <div
+          className="omc-chat-playground-pane"
+          style={{ flex: `${playgroundShare} 1 0` }}
+        >
+          {playgroundOnline ? (
+            <>
+              <span className="omc-muted omc-playground-url">
+                直接控机 → {playgroundUrl}
+              </span>
+              <ConfigProvider
+                theme={{
+                  algorithm: theme.defaultAlgorithm,
+                  token: { borderRadius: 8 },
+                }}
+              >
+                <UniversalPlayground
+                  playgroundSDK={playgroundSDK}
+                  dryMode={false}
+                  showContextPreview={false}
+                  className="omc-universal-playground"
+                  branding={{
+                    title: 'Device Agent',
+                  }}
+                  config={{
+                    serverMode: true,
+                    layout: 'vertical',
+                    showVersionInfo: false,
+                    showEnvConfigReminder: false,
+                    showClearButton: true,
+                    showSystemMessageHeader: false,
+                    persistMessages: false,
+                    enableScrollToBottom: true,
+                    deviceType: 'android',
+                    externalRunRequest,
+                    promptInputChrome: {
+                      variant: 'minimal',
+                      placeholder: '用自然语言操作设备，例如：点击底部输入框',
+                      primaryActionLabel: '发送',
+                    },
+                    executionFlow: {
+                      collapsible: true,
+                      label: '执行过程',
+                    },
+                  }}
+                />
+              </ConfigProvider>
+            </>
+          ) : (
+            <div className="omc-playground-chat-offline">
+              <p className="omc-muted">
+                {playgroundOk !== true || !playgroundSDK
+                  ? 'Playground API 未就绪。请确认 executor:serve 已启动。'
+                  : '正在连接 Playground…'}
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div
+          className="omc-chat-v-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调节控机与编排流高度"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            dragging.current = true;
+            document.body.style.cursor = 'row-resize';
+            document.body.style.userSelect = 'none';
           }}
         />
-      </ConfigProvider>
-    </div>
+
+        <div
+          className="omc-chat-stream-pane"
+          style={{ flex: `${1 - playgroundShare} 1 0` }}
+        >
+          <p className="omc-orchestrate-hint">
+            编排下一步 / Agent 对话流
+            {session ? (
+              <>
+                {' · '}
+                session <code>{session.sessionId.slice(0, 8)}</code>
+                {session.caseId ? (
+                  <>
+                    {' '}
+                    · case <code>{session.caseId}</code>
+                  </>
+                ) : null}
+                {' · '}
+                cursor {session.stepCursor}
+              </>
+            ) : (
+              <> · Case 编排可选；Agent 运行时 SSE 会写入下方</>
+            )}
+          </p>
+
+          <div className="omc-orchestrate-log omc-agent-chat-log" ref={streamRef}>
+            {orchestrateLog.length === 0 && agentChatMessages.length === 0 && (
+              <p className="omc-muted">
+                Case「编排下一步」与右侧 Agent「运行」的 SSE（含 user
+                消息）都会显示在这里。超长消息默认折叠。
+              </p>
+            )}
+
+            {orchestrateLog.map((item) => (
+              <div
+                key={item.id}
+                className="omc-orchestrate-log-item"
+                data-role={item.role}
+                data-verdict={item.verdict}
+              >
+                <FoldableText
+                  text={item.text}
+                  collapsedByDefault={item.text.length > 280}
+                />
+              </div>
+            ))}
+
+            {agentChatMessages.map((item) => (
+              <div
+                key={item.id}
+                className="omc-orchestrate-log-item omc-agent-chat-item"
+                data-role={item.role}
+                data-verdict={item.verdict}
+              >
+                <div className="omc-agent-chat-meta">
+                  <span>{item.role}</span>
+                  {item.eventType && <code>{item.eventType}</code>}
+                  <span className="omc-muted">{item.at.slice(11, 19)}</span>
+                </div>
+                <FoldableText
+                  text={item.text}
+                  collapsedByDefault={item.collapsedByDefault === true}
+                />
+              </div>
+            ))}
+          </div>
+
+          {orchestrateError && <div className="omc-error">{orchestrateError}</div>}
+
+          <div className="omc-orchestrate-input">
+            <textarea
+              className="omc-prompt"
+              rows={2}
+              value={orchestratePrompt}
+              disabled={!session || orchestrateLoading}
+              placeholder={
+                plannedStep
+                  ? `可选：覆盖指令（默认用当前步）\n${plannedStep.content}`
+                  : '可选覆盖指令；留空则执行编排规划的下一步'
+              }
+              onChange={(e) => setOrchestratePrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void submitOrchestrate();
+                }
+              }}
+            />
+            <div className="omc-orchestrate-actions">
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={
+                  agentChatMessages.length === 0 && orchestrateLog.length === 0
+                }
+                onClick={() => {
+                  setOrchestrateLog([]);
+                  onClearAgentChat?.();
+                }}
+              >
+                清空对话流
+              </button>
+              <button
+                type="button"
+                className="omc-btn primary"
+                disabled={!session || orchestrateLoading}
+                onClick={() => void submitOrchestrate()}
+              >
+                {orchestrateLoading ? '编排中…' : '编排下一步'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
