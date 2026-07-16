@@ -113,4 +113,11 @@ export const executorClient = {
       result: r.report ?? r.result,
       error: r.error,
     })),
+
+  /** 中止当前 Midscene aiAct（Playground / freeform 共用） */
+  abort: (reason?: string) =>
+    executor<{ aborted: boolean }>('/aep/v0.2/abort', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }).catch(() => ({ aborted: false as boolean })),
 };
