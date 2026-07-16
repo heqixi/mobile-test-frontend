@@ -4,12 +4,17 @@ import { CaseLibraryPanel } from './CaseLibraryPanel';
 type Orchestrator = ReturnType<typeof useOrchestrator>;
 
 /**
- * Case 域可视化：业务用例库（连接 / 列表 / 编译 Instruction）。
+ * Case 域可视化：业务用例库（连接 / 列表 / 编译 / 运行 Instruction）。
  */
 export function CaseVizPanel(props: Orchestrator) {
   const {
     loading,
+    agentLoading,
+    agentOk,
+    agentHealth,
+    activeInstructionId,
     error,
+    agentError,
     caseOk,
     libraryStatus,
     libraryUrl,
@@ -24,6 +29,11 @@ export function CaseVizPanel(props: Orchestrator) {
     refreshLibraryList,
     selectLibraryCase,
     compileLibraryCase,
+    runLibraryCase,
+    runLibraryInstruction,
+    stopAgent,
+    updateLibraryInstruction,
+    saveLibraryCompiled,
   } = props;
 
   return (
@@ -39,14 +49,25 @@ export function CaseVizPanel(props: Orchestrator) {
         detail={libraryDetail}
         instructions={libraryInstructions}
         loading={loading}
+        agentOk={agentOk}
+        agentHealth={agentHealth}
+        agentLoading={agentLoading}
+        activeInstructionId={activeInstructionId}
         onConnect={connectCaseLibrary}
         onDisconnect={disconnectCaseLibrary}
         onRefresh={refreshLibraryList}
         onSelect={selectLibraryCase}
         onCompileCase={compileLibraryCase}
+        onRunCase={runLibraryCase}
+        onRunInstruction={runLibraryInstruction}
+        onUpdateInstruction={updateLibraryInstruction}
+        onSaveInstructions={saveLibraryCompiled}
+        onStop={stopAgent}
       />
 
-      {error && <div className="omc-error">{error}</div>}
+      {(error || agentError) && (
+        <div className="omc-error">{error || agentError}</div>
+      )}
       {caseOk === false && (
         <div className="omc-error">
           Case 服务未连接。请运行 <code>npm run case:serve</code>（:4102）
