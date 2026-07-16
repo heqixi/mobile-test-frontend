@@ -21,8 +21,6 @@ type Props = {
   connectorCaseId: string;
   onConnectorCaseChange: (caseId: string) => void;
   onImportFromCase: () => void;
-  onImportFromCompiled: () => void;
-  canImportFromCompiled: boolean;
   onRunSelected: () => void;
   onRunAll: () => void;
   onStop: () => void;
@@ -44,8 +42,6 @@ function InstructionConnector(props: {
   caseId: string;
   onCaseChange: (id: string) => void;
   onImportFromCase: () => void;
-  onImportFromCompiled: () => void;
-  canImportFromCompiled: boolean;
   loading: boolean;
   agentOk: boolean | null;
 }) {
@@ -54,18 +50,16 @@ function InstructionConnector(props: {
     caseId,
     onCaseChange,
     onImportFromCase,
-    onImportFromCompiled,
-    canImportFromCompiled,
     loading,
     agentOk,
   } = props;
 
   return (
     <section className="omc-section omc-instruction-connector">
-      <h3>Instruction Connector</h3>
+      <h3>Instruction Connector（Catalog）</h3>
       <p className="omc-muted">
-        从 Case <code>compile</code> 导入 Instruction。Agent 域不感知 Case /
-        CaseRun，只消费 Instruction。
+        从内置 Case Catalog <code>compile</code> 导入 Instruction；业务用例库请使用上方
+        「业务用例库」连接并加载。
       </p>
       <div className="omc-connector-row">
         <label className="omc-field">
@@ -92,15 +86,6 @@ function InstructionConnector(props: {
             title="调用 Case compile 全部步骤，导入为 Instruction 列表"
           >
             编译并导入
-          </button>
-          <button
-            type="button"
-            className="omc-btn"
-            disabled={!canImportFromCompiled || loading}
-            onClick={() => onImportFromCompiled()}
-            title="同步用例面板当前已编译的 Instruction"
-          >
-            从用例面板同步
           </button>
         </div>
       </div>
@@ -417,7 +402,7 @@ export function AgentVizPanel(props: Props) {
     : undefined;
 
   return (
-    <div className="omc-viz-body">
+    <>
       <AgentStatusSection
         agentOk={props.agentOk}
         agentHealth={props.agentHealth}
@@ -432,8 +417,6 @@ export function AgentVizPanel(props: Props) {
         caseId={props.connectorCaseId}
         onCaseChange={props.onConnectorCaseChange}
         onImportFromCase={props.onImportFromCase}
-        onImportFromCompiled={props.onImportFromCompiled}
-        canImportFromCompiled={props.canImportFromCompiled}
         loading={props.loading}
         agentOk={props.agentOk}
       />
@@ -457,6 +440,6 @@ export function AgentVizPanel(props: Props) {
         lastResult={props.lastResult}
         loading={props.loading}
       />
-    </div>
+    </>
   );
 }

@@ -1,10 +1,11 @@
 import type { useOrchestrator } from '../../hooks/useOrchestrator';
+import { CaseLibraryPanel } from '../case/CaseLibraryPanel';
 import { AgentVizPanel as AgentVizView } from './AgentVizPanel';
 
 type Orchestrator = ReturnType<typeof useOrchestrator>;
 
 /**
- * Agent 面板容器：从编排 hook 取出 Instruction 工作区状态。
+ * Agent 面板容器：业务用例库连接 + Instruction 工作区。
  */
 export function AgentVizPanel(props: Orchestrator) {
   const {
@@ -18,40 +19,72 @@ export function AgentVizPanel(props: Orchestrator) {
     lastInstructionResult,
     agentLoading,
     agentError,
+    loading,
     cases,
     connectorCaseId,
     setConnectorCaseId,
     importInstructionsFromCase,
-    importInstructionsFromCompiled,
-    compiledItems,
     clearAgentInstructions,
     runSelectedInstruction,
     runAllInstructions,
     stopAgent,
+    libraryStatus,
+    libraryUrl,
+    setLibraryUrl,
+    libraryList,
+    librarySelectedId,
+    libraryOutline,
+    libraryDetail,
+    libraryInstructions,
+    connectCaseLibrary,
+    disconnectCaseLibrary,
+    refreshLibraryList,
+    selectLibraryCase,
+    compileLibraryCase,
+    loadLibraryInstructions,
   } = props;
 
   return (
-    <AgentVizView
-      agentOk={agentOk}
-      agentHealth={agentHealth}
-      entries={agentEntries}
-      selectedInstructionId={selectedInstructionId}
-      onSelect={setSelectedInstructionId}
-      runStates={agentRunStates}
-      activeInstructionId={activeInstructionId}
-      lastResult={lastInstructionResult}
-      loading={agentLoading}
-      error={agentError}
-      cases={cases}
-      connectorCaseId={connectorCaseId}
-      onConnectorCaseChange={setConnectorCaseId}
-      onImportFromCase={importInstructionsFromCase}
-      onImportFromCompiled={importInstructionsFromCompiled}
-      canImportFromCompiled={compiledItems.length > 0}
-      onRunSelected={runSelectedInstruction}
-      onRunAll={runAllInstructions}
-      onStop={stopAgent}
-      onClear={clearAgentInstructions}
-    />
+    <div className="omc-viz-body">
+      <CaseLibraryPanel
+        variant="agent"
+        libraryUrl={libraryUrl}
+        onLibraryUrlChange={setLibraryUrl}
+        status={libraryStatus}
+        list={libraryList}
+        selectedId={librarySelectedId}
+        outline={libraryOutline}
+        detail={libraryDetail}
+        instructions={libraryInstructions}
+        loading={loading}
+        onConnect={connectCaseLibrary}
+        onDisconnect={disconnectCaseLibrary}
+        onRefresh={refreshLibraryList}
+        onSelect={selectLibraryCase}
+        onCompileCase={compileLibraryCase}
+        onLoadInstructions={loadLibraryInstructions}
+      />
+
+      <AgentVizView
+        agentOk={agentOk}
+        agentHealth={agentHealth}
+        entries={agentEntries}
+        selectedInstructionId={selectedInstructionId}
+        onSelect={setSelectedInstructionId}
+        runStates={agentRunStates}
+        activeInstructionId={activeInstructionId}
+        lastResult={lastInstructionResult}
+        loading={agentLoading}
+        error={agentError}
+        cases={cases}
+        connectorCaseId={connectorCaseId}
+        onConnectorCaseChange={setConnectorCaseId}
+        onImportFromCase={importInstructionsFromCase}
+        onRunSelected={runSelectedInstruction}
+        onRunAll={runAllInstructions}
+        onStop={stopAgent}
+        onClear={clearAgentInstructions}
+      />
+    </div>
   );
 }
