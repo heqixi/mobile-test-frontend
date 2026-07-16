@@ -1,5 +1,5 @@
 import type { useOrchestrator } from '../../hooks/useOrchestrator';
-import { AgentVizPanel } from '../agent/AgentVizPanel';
+import { AgentVizPanel } from '../agent';
 import { CaseVizPanel } from '../case/CaseVizPanel';
 import { RightPanelViewToggle } from './RightPanelViewToggle';
 
@@ -36,17 +36,13 @@ export function BrainControlPanel(props: Orchestrator) {
               ? '…'
               : connected
                 ? `已连接 ${portLabel}`
-                : isCase
-                  ? '未连接'
-                  : '未连接 / 桩模式'}
+                : '未连接'}
             <button
               type="button"
               className="omc-btn link"
               onClick={() => {
                 void refreshHealth();
-                if (isCase) {
-                  void refreshCases().catch(() => undefined);
-                }
+                void refreshCases().catch(() => undefined);
               }}
             >
               刷新
