@@ -108,6 +108,96 @@ export interface InstructionResultDto {
   finishedAt: string;
 }
 
+/** GET /api/agent/health */
+export interface AgentHealthDto {
+  ok: boolean;
+  url?: string;
+  service?: string;
+  llmReachable?: boolean;
+  openCodeUrl?: string;
+  openCodeVersion?: string;
+  message?: string;
+}
+
+/**
+ * Agent 工作区中的一条 Instruction（已从 Case 编译导入）。
+ * Agent 域只认 Instruction；label / source 仅供 UI 展示。
+ */
+export interface AgentInstructionEntry {
+  instruction: InstructionDto;
+  /** UI 标签，如「#2 打开设置」——非 Agent 语义 */
+  label: string;
+  /** 导入来源说明（case 编译 / JSON），非领域依赖 */
+  sourceHint?: string;
+}
+
+/** 单条 Instruction 在 Agent 面板上的运行态 */
+export type AgentInstructionRunStatus =
+  | 'idle'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'aborted';
+
+export interface AgentInstructionRunState {
+  instructionId: string;
+  status: AgentInstructionRunStatus;
+  result?: InstructionResultDto;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+/** Agent Loop SSE 事件（与 backend AgentLoopEvent 对齐） */
+export type AgentLoopEventType =
+  | 'episode.started'
+  | 'turn.user'
+  | 'turn.act'
+  | 'turn.playground_run'
+  | 'turn.tool_result'
+  | 'turn.judge'
+  | 'episode.completed'
+  | 'episode.failed'
+  | 'episode.aborted';
+
+export interface AgentLoopEventDto {
+  type: AgentLoopEventType | string;
+  at: string;
+  streamId?: string;
+  episodeId: string;
+  instructionId: string;
+  round?: number;
+  expectationPreview?: string;
+  phase?: 'act' | 'judge';
+  text?: string;
+  next?: 'act' | 'judge';
+  command?: string;
+  evidence?: string;
+  /** turn.playground_run：前端 UniversalPlayground 执行 id */
+  requestId?: string;
+  ok?: boolean;
+  durationMs?: number;
+  error?: string;
+  resultPreview?: string;
+  satisfied?: boolean;
+  reason?: string;
+  continue?: boolean;
+  raw?: unknown;
+}
+
+/** Playground / 编排对话气泡（含 Agent SSE） */
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'system' | 'agent' | 'tool' | 'judge';
+  text: string;
+  at: string;
+  eventType?: string;
+  streamId?: string;
+  verdict?: string;
+  /** 超长消息默认折叠 */
+  collapsedByDefault?: boolean;
+}
+
 /** 后端 CaseDefinition */
 export interface CaseDefinitionDto {
   caseId: string;
