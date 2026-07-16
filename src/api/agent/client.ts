@@ -1,22 +1,160 @@
 /**
  * Agent service 客户端（:4100）。
- * 阶段一仅健康探测；Instruction Loop 由 Case step 间接触发。
+ * Instruction 运行 + SSE 事件流。
  */
 
 import { AGENT_BASE } from '../config.js';
 import { createApi } from '../http.js';
+import type {
+  AgentHealthDto,
+  AgentLoopEventDto,
+  InstructionDto,
+  InstructionResultDto,
+} from '../../types/console.js';
 
 const agent = createApi(AGENT_BASE);
 
 export const agentClient = {
   base: AGENT_BASE,
 
-  health: async () => {
+  health: async (): Promise<AgentHealthDto> => {
     try {
-      const h = await agent<{ ok: boolean }>('/api/agent/health');
-      return { ok: h.ok === true, url: AGENT_BASE };
+      const h = await agent<AgentHealthDto>('/api/agent/health');
+      return {
+        ok: h.ok === true,
+        url: AGENT_BASE,
+        service: h.service ?? 'agent-service',
+        llmReachable: h.llmReachable,
+        openCodeUrl: h.openCodeUrl,
+        openCodeVersion: h.openCodeVersion,
+        message: h.message,
+      };
     } catch {
-      return { ok: false, url: AGENT_BASE };
+      return { ok: false, url: AGENT_BASE, service: 'agent-service' };
     }
+  },
+
+  /**
+   * POST /api/agent/instructions/run
+   * @param streamId 可选；与 SSE ?streamId= 对齐过滤
+   */
+  runInstruction: async (
+    instruction: InstructionDto,
+    options?: { streamId?: string },
+  ) => {
+    return agent<InstructionResultDto>('/api/agent/instructions/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...instruction,
+        streamId: options?.streamId,
+        metadata: {
+          ...(instruction.metadata ?? {}),
+          ...(options?.streamId ? { streamId: options.streamId } : {}),
+        },
+      }),
+    });
+  },
+
+  /**
+   * POST /api/agent/abort — 停止正在运行的 Agent（推荐用 streamId）
+   */
+  abort: async (target: { streamId?: string; episodeId?: string }) => {
+    return agent<{
+      episodeId: string;
+      status: string;
+      instruction?: InstructionDto;
+    }>('/api/agent/abort', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+  },
+
+  /** POST /api/agent/episodes/:id/abort */
+  abortEpisode: async (episodeId: string) => {
+    return agent<{ episodeId: string; status: string }>(
+      `/api/agent/episodes/${encodeURIComponent(episodeId)}/abort`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  /** 认领 turn.playground_run，避免 Agent 回退到 silent freeform */
+  ackPlaygroundRun: async (requestId: string) => {
+    return agent<{ ok: boolean }>(
+      `/api/agent/playground-runs/${encodeURIComponent(requestId)}/ack`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  /** 回报 UniversalPlayground 执行结果 */
+  completePlaygroundRun: async (
+    requestId: string,
+    body: {
+      ok: boolean;
+      durationMs?: number;
+      result?: unknown;
+      error?: string;
+    },
+  ) => {
+    return agent<{ ok: boolean }>(
+      `/api/agent/playground-runs/${encodeURIComponent(requestId)}/result`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  },
+
+  /**
+   * 订阅 Agent Loop SSE。返回关闭函数。
+   */
+  subscribeEvents: (
+    onEvent: (event: AgentLoopEventDto) => void,
+    options?: {
+      streamId?: string;
+      onError?: (error: Event) => void;
+      onOpen?: () => void;
+    },
+  ): (() => void) => {
+    const qs = options?.streamId
+      ? `?streamId=${encodeURIComponent(options.streamId)}`
+      : '';
+    const es = new EventSource(`${AGENT_BASE}/api/agent/events${qs}`);
+
+    const handle = (type: string) => (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(String(ev.data)) as AgentLoopEventDto;
+        onEvent(data);
+      } catch {
+        onEvent({
+          type: type as AgentLoopEventDto['type'],
+          at: new Date().toISOString(),
+          episodeId: '',
+          instructionId: '',
+          raw: ev.data,
+        } as AgentLoopEventDto);
+      }
+    };
+
+    const types = [
+      'episode.started',
+      'turn.user',
+      'turn.act',
+      'turn.playground_run',
+      'turn.tool_result',
+      'turn.judge',
+      'episode.completed',
+      'episode.failed',
+      'episode.aborted',
+    ] as const;
+
+    for (const t of types) {
+      es.addEventListener(t, handle(t) as EventListener);
+    }
+
+    // 兜底：无 event 名时按 message
+    es.onmessage = handle('message') as (ev: MessageEvent) => void;
+    es.onerror = (err) => options?.onError?.(err);
+    es.onopen = () => options?.onOpen?.();
+
+    return () => {
+      es.close();
+    };
   },
 };
