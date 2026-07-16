@@ -3,7 +3,11 @@
  */
 
 function envUrl(
-  browserKey: 'PUBLIC_AGENT_URL' | 'PUBLIC_CASE_URL' | 'PUBLIC_EXECUTOR_URL',
+  browserKey:
+    | 'PUBLIC_AGENT_URL'
+    | 'PUBLIC_CASE_URL'
+    | 'PUBLIC_EXECUTOR_URL'
+    | 'PUBLIC_LIBRARY_URL',
   nodeKey: string,
   fallback: string,
 ): string {
@@ -26,6 +30,13 @@ export const CASE_BASE = envUrl(
   'PUBLIC_CASE_URL',
   'CASE_URL',
   'http://127.0.0.1:4102',
+);
+
+/** 独立业务用例库服务（Cowork CSV 等） */
+export const LIBRARY_BASE = envUrl(
+  'PUBLIC_LIBRARY_URL',
+  'LIBRARY_URL',
+  'http://127.0.0.1:4103',
 );
 
 export const EXECUTOR_BASE = envUrl(

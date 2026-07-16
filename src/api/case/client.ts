@@ -10,6 +10,11 @@ import type {
   CaseRunDto,
   CaseSummary,
   CompileCaseResponseDto,
+  ConnectedCaseDetailDto,
+  ConnectedCaseOutlineDto,
+  ConnectedCaseSummaryDto,
+  ConnectedCompiledBundleDto,
+  ConnectorStatusDto,
   InstructionResultDto,
   RunMode,
 } from '../../types/console.js';
@@ -172,6 +177,70 @@ export const caseClient = {
   stepApprove: async (_sessionId: string, _stepId: string) => {
     throw new Error(
       '阶段一后端无 approve 流；请使用「单步执行 / step/next」',
+    );
+  },
+
+  // ── DataConnector（外部用例库）────────────────────────────────
+
+  connectorStatus: async () => {
+    return caseApi<ConnectorStatusDto>('/api/connector');
+  },
+
+  connectorConnect: async (body?: { baseUrl?: string }) => {
+    return caseApi<ConnectorStatusDto>('/api/connector/connect', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  },
+
+  connectorDisconnect: async () => {
+    return caseApi<ConnectorStatusDto>('/api/connector/disconnect', {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  connectorList: async (opts?: { q?: string; path?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.q) qs.set('q', opts.q);
+    if (opts?.path) qs.set('path', opts.path);
+    const suffix = qs.toString() ? `?${qs}` : '';
+    return caseApi<ConnectedCaseSummaryDto[]>(`/api/connector/cases${suffix}`);
+  },
+
+  connectorOutline: async (caseId: string) => {
+    return caseApi<ConnectedCaseOutlineDto>(
+      `/api/connector/cases/${encodeURIComponent(caseId)}/outline`,
+    );
+  },
+
+  connectorCase: async (caseId: string) => {
+    return caseApi<ConnectedCaseDetailDto>(
+      `/api/connector/cases/${encodeURIComponent(caseId)}`,
+    );
+  },
+
+  connectorCompiled: async (caseId: string) => {
+    return caseApi<ConnectedCompiledBundleDto | { empty: true }>(
+      `/api/connector/cases/${encodeURIComponent(caseId)}/compiled`,
+    );
+  },
+
+  /** 业务切步 + LLM 编译并落盘 */
+  connectorCompile: async (caseId: string) => {
+    return caseApi<ConnectedCompiledBundleDto>(
+      `/api/connector/cases/${encodeURIComponent(caseId)}/compile`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  connectorSyncCompiled: async (
+    caseId: string,
+    bundle: ConnectedCompiledBundleDto,
+  ) => {
+    return caseApi<ConnectedCompiledBundleDto>(
+      `/api/connector/cases/${encodeURIComponent(caseId)}/compiled`,
+      { method: 'POST', body: JSON.stringify(bundle) },
     );
   },
 };
