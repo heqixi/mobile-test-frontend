@@ -684,13 +684,9 @@ export function useOrchestrator() {
     setLastInstructionResult(null);
   }, []);
 
-  const runOneInstruction = useCallback(
-    async (instructionId: string) => {
-      const entry = agentEntries.find(
-        (e) => e.instruction.instructionId === instructionId,
-      );
-      if (!entry) return null;
-
+  const runInstructionEntry = useCallback(
+    async (entry: AgentInstructionEntry) => {
+      const instructionId = entry.instruction.instructionId;
       const streamId =
         typeof crypto !== 'undefined' && 'randomUUID' in crypto
           ? crypto.randomUUID()
@@ -768,7 +764,18 @@ export function useOrchestrator() {
         throw err;
       }
     },
-    [agentEntries],
+    [],
+  );
+
+  const runOneInstruction = useCallback(
+    async (instructionId: string) => {
+      const entry = agentEntries.find(
+        (e) => e.instruction.instructionId === instructionId,
+      );
+      if (!entry) return null;
+      return runInstructionEntry(entry);
+    },
+    [agentEntries, runInstructionEntry],
   );
 
   const clearAgentChat = useCallback(() => {
@@ -800,9 +807,7 @@ export function useOrchestrator() {
       for (const entry of agentEntries) {
         if (agentAbortRequestedRef.current) break;
         setSelectedInstructionId(entry.instruction.instructionId);
-        const result = await runOneInstruction(
-          entry.instruction.instructionId,
-        );
+        const result = await runInstructionEntry(entry);
         if (agentAbortRequestedRef.current) break;
         if (result && result.status === 'aborted') break;
         if (result && !result.satisfied) {
@@ -818,17 +823,154 @@ export function useOrchestrator() {
       setActiveInstructionId(null);
       setAgentLoading(false);
     }
-  }, [agentEntries, runOneInstruction]);
+  }, [agentEntries, runInstructionEntry]);
+
+  /** 确保用例已编译，返回 Instruction[]；并同步到当前面板状态 */
+  const ensureLibraryCompiled = useCallback(
+    async (caseId: string): Promise<InstructionDto[]> => {
+      const compiled = await caseClient.connectorCompiled(caseId);
+      if (!('empty' in compiled && compiled.empty)) {
+        const bundle = compiled as ConnectedCompiledBundleDto;
+        applyCompiledBundle(bundle);
+        return bundle.instructions;
+      }
+      const bundle = await caseClient.connectorCompile(caseId);
+      setLibraryOutline((prev) =>
+        prev && prev.caseId === caseId
+          ? {
+              ...prev,
+              hasCompiled: true,
+              instructionCount: bundle.instructions?.length,
+            }
+          : prev,
+      );
+      setLibraryDetail((prev) =>
+        prev && prev.caseId === caseId
+          ? { ...prev, hasCompiled: true }
+          : prev,
+      );
+      applyCompiledBundle(bundle);
+      await refreshLibraryList();
+      return bundle.instructions;
+    },
+    [applyCompiledBundle, refreshLibraryList],
+  );
+
+  /** 用例列表：运行整案 Instruction（未编译则先编译；已有本地编辑则优先用本地） */
+  const runLibraryCase = useCallback(
+    async (caseId: string) => {
+      setLoading(true);
+      setAgentLoading(true);
+      setError(null);
+      setAgentError(null);
+      agentAbortRequestedRef.current = false;
+      try {
+        if (librarySelectedId !== caseId) {
+          await selectLibraryCase(caseId);
+        }
+        setLoading(true);
+        const instructions =
+          librarySelectedId === caseId && libraryInstructions.length > 0
+            ? libraryInstructions
+            : await ensureLibraryCompiled(caseId);
+        if (instructions.length === 0) {
+          setError('编译结果为空，无法运行');
+          return;
+        }
+        const title =
+          libraryList.find((c) => c.caseId === caseId)?.title ??
+          libraryOutline?.title ??
+          caseId;
+        const entries: AgentInstructionEntry[] = instructions.map(
+          (instruction, i) => ({
+            instruction,
+            label: `${title}${instructions.length > 1 ? ` #${i + 1}` : ''}`,
+            sourceHint: `library:${caseId}`,
+          }),
+        );
+        applyImportedEntries(entries);
+        setAgentChatFocus(true);
+        for (const entry of entries) {
+          if (agentAbortRequestedRef.current) break;
+          setSelectedInstructionId(entry.instruction.instructionId);
+          const result = await runInstructionEntry(entry);
+          if (agentAbortRequestedRef.current) break;
+          if (result && result.status === 'aborted') break;
+          if (result && !result.satisfied) {
+            setAgentError(
+              `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
+            );
+            break;
+          }
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        setAgentError(message);
+      } finally {
+        setActiveInstructionId(null);
+        setLoading(false);
+        setAgentLoading(false);
+      }
+    },
+    [
+      librarySelectedId,
+      libraryInstructions,
+      libraryList,
+      libraryOutline?.title,
+      selectLibraryCase,
+      ensureLibraryCompiled,
+      applyImportedEntries,
+      runInstructionEntry,
+    ],
+  );
+
+  /** Instructions 列表：单步运行 */
+  const runLibraryInstruction = useCallback(
+    async (instruction: InstructionDto) => {
+      setAgentLoading(true);
+      setAgentError(null);
+      agentAbortRequestedRef.current = false;
+      try {
+        const title =
+          libraryOutline?.title ?? librarySelectedId ?? 'library';
+        const entry: AgentInstructionEntry = {
+          instruction,
+          label: title,
+          sourceHint: librarySelectedId
+            ? `library:${librarySelectedId}`
+            : undefined,
+        };
+        applyImportedEntries([entry]);
+        setSelectedInstructionId(instruction.instructionId);
+        setAgentChatFocus(true);
+        await runInstructionEntry(entry);
+      } catch (err) {
+        setAgentError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setActiveInstructionId(null);
+        setAgentLoading(false);
+      }
+    },
+    [
+      libraryOutline?.title,
+      librarySelectedId,
+      applyImportedEntries,
+      runInstructionEntry,
+    ],
+  );
 
   const stopAgent = useCallback(async () => {
     const streamId = activeStreamIdRef.current;
     agentAbortRequestedRef.current = true;
-    if (!streamId) {
-      setAgentError('当前没有可停止的 Agent 运行');
-      return;
-    }
     try {
-      await agentClient.abort({ streamId });
+      const tasks: Promise<unknown>[] = [
+        executorClient.abort('aborted by user'),
+      ];
+      if (streamId) {
+        tasks.push(agentClient.abort({ streamId }));
+      }
+      await Promise.all(tasks);
       const instructionId = activeInstructionId;
       if (instructionId) {
         setAgentRunStates((prev) => ({
@@ -1227,6 +1369,8 @@ export function useOrchestrator() {
     refreshLibraryList,
     selectLibraryCase,
     compileLibraryCase,
+    runLibraryCase,
+    runLibraryInstruction,
     updateLibraryCaseJson,
     updateLibraryInstruction,
     saveLibraryCompiled,
