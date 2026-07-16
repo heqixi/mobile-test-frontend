@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { agentClient } from '../api/agent/client';
 import { caseClient } from '../api/case/client';
 import { executorClient } from '../api/executor/client';
 import { healthClient } from '../api/health';
 import { stubClient } from '../api/stubs';
 import type { RightPanelView } from '../panels/shell';
 import type {
+  AgentChatMessage,
+  AgentHealthDto,
+  AgentInstructionEntry,
+  AgentInstructionRunState,
+  AgentLoopEventDto,
   CaseDefinitionDto,
   CaseRunDto,
   CaseStaticContext,
@@ -18,8 +24,151 @@ import type {
 
 export type { RightPanelView };
 
+function toAgentEntries(
+  items: CompileCaseItemDto[],
+  sourceHint: string,
+): AgentInstructionEntry[] {
+  return items.map((item) => ({
+    instruction: item.instruction,
+    label: `#${item.step.order} ${item.step.intent.slice(0, 48)}${
+      item.step.intent.length > 48 ? '…' : ''
+    }`,
+    sourceHint,
+  }));
+}
+
+function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
+  const id = `${event.type}-${event.at}-${Math.random().toString(36).slice(2, 7)}`;
+  const long = (t: string) => t.length > 280;
+  switch (event.type) {
+    case 'episode.started':
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        text: `开始 Episode · ${event.expectationPreview ?? event.instructionId.slice(0, 8)}`,
+      };
+    case 'turn.user': {
+      const text = event.text ?? '';
+      return {
+        id,
+        role: 'user',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        text: `[${event.phase ?? 'user'}] ${text}`,
+        collapsedByDefault: long(text),
+      };
+    }
+    case 'turn.act':
+      return {
+        id,
+        role: 'agent',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        text: [
+          event.next === 'judge'
+            ? 'Act → 直接 Judge'
+            : `Act 命令: ${event.command ?? '(空)'}`,
+          event.evidence ? `evidence: ${event.evidence}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        collapsedByDefault: long(event.evidence ?? ''),
+      };
+    case 'turn.playground_run':
+      return {
+        id,
+        role: 'tool',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        text: `Playground 执行: ${event.command ?? ''}\nrequestId: ${event.requestId ?? ''}`,
+      };
+    case 'turn.tool_result':
+      return {
+        id,
+        role: 'tool',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: event.ok ? 'passed' : 'failed',
+        text: [
+          `Midscene ${event.ok ? 'OK' : 'FAIL'}${event.durationMs != null ? ` · ${event.durationMs}ms` : ''}`,
+          event.command ? `command: ${event.command}` : undefined,
+          event.error ? `error: ${event.error}` : undefined,
+          event.resultPreview ? `result: ${event.resultPreview}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      };
+    case 'turn.judge':
+      return {
+        id,
+        role: 'judge',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: event.satisfied ? 'passed' : 'failed',
+        text: [
+          `Judge: ${event.satisfied ? 'satisfied' : 'unsatisfied'}`,
+          event.reason ? `reason: ${event.reason}` : undefined,
+          event.evidence ? `evidence: ${event.evidence}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        collapsedByDefault: long(
+          `${event.reason ?? ''}\n${event.evidence ?? ''}`,
+        ),
+      };
+    case 'episode.completed':
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: 'passed',
+        text: `完成 · ${event.reason ?? 'satisfied'}`,
+      };
+    case 'episode.failed':
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: 'failed',
+        text: `失败 · ${event.reason ?? 'failed'}`,
+      };
+    case 'episode.aborted':
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: 'aborted',
+        text: `已停止 · ${event.reason ?? 'aborted'}`,
+      };
+    default:
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: String(event.type),
+        text: JSON.stringify(event),
+        collapsedByDefault: true,
+      };
+  }
+}
+
 /**
- * 编排 hook：Case 编译可视化为主，Run 驱动为辅。
+ * 编排 hook：Case 编译可视化 + Agent Instruction 工作区（分域）。
  */
 export function useOrchestrator() {
   const [rightPanelView, setRightPanelView] =
@@ -46,6 +195,7 @@ export function useOrchestrator() {
   const [prompt, setPrompt] = useState('');
   const [caseOk, setCaseOk] = useState<boolean | null>(null);
   const [agentOk, setAgentOk] = useState<boolean | null>(null);
+  const [agentHealth, setAgentHealth] = useState<AgentHealthDto | null>(null);
   const [executorOk, setExecutorOk] = useState<boolean | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [playgroundOk, setPlaygroundOk] = useState<boolean | null>(null);
@@ -68,6 +218,33 @@ export function useOrchestrator() {
   const [regression, setRegression] = useState<
     Array<{ stepId: string; phase: string; changed: boolean; fields: string[] }>
   >([]);
+
+  const [agentEntries, setAgentEntries] = useState<AgentInstructionEntry[]>(
+    [],
+  );
+  const [selectedInstructionId, setSelectedInstructionId] = useState<
+    string | null
+  >(null);
+  const [agentRunStates, setAgentRunStates] = useState<
+    Record<string, AgentInstructionRunState>
+  >({});
+  const [activeInstructionId, setActiveInstructionId] = useState<string | null>(
+    null,
+  );
+  const [connectorCaseId, setConnectorCaseId] = useState('');
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [agentLoading, setAgentLoading] = useState(false);
+  const [agentChatMessages, setAgentChatMessages] = useState<
+    AgentChatMessage[]
+  >([]);
+  const [agentSseOk, setAgentSseOk] = useState(false);
+  const [agentChatFocus, setAgentChatFocus] = useState(false);
+  const [playgroundExternalRun, setPlaygroundExternalRun] = useState<{
+    id: string;
+    command: string;
+  } | null>(null);
+  const activeStreamIdRef = useRef<string | null>(null);
+  const agentAbortRequestedRef = useRef(false);
 
   const refreshTestLoopStatus = useCallback(async () => {
     try {
@@ -113,6 +290,7 @@ export function useOrchestrator() {
     const health = await healthClient.health();
     setCaseOk(health.case?.ok ?? false);
     setAgentOk(health.agent?.ok ?? false);
+    setAgentHealth(health.agent ?? null);
     setExecutorOk(health.executor?.ok ?? false);
     setDeviceId(health.executor?.deviceId ?? null);
     setPlaygroundOk(health.playground?.ok ?? false);
@@ -146,6 +324,43 @@ export function useOrchestrator() {
     void refreshCases().catch(() => undefined);
   }, [refreshCases, refreshHealth, refreshVitest]);
 
+  /** 常驻订阅 Agent SSE；按 activeStreamId 过滤进对话流 */
+  useEffect(() => {
+    const unsubscribe = agentClient.subscribeEvents(
+      (event) => {
+        const active = activeStreamIdRef.current;
+        if (active && event.streamId && event.streamId !== active) return;
+        setAgentChatMessages((prev) => [...prev, eventToChatMessage(event)]);
+
+        if (
+          event.type === 'turn.playground_run' &&
+          event.requestId &&
+          event.command
+        ) {
+          const requestId = event.requestId;
+          const command = event.command;
+          void (async () => {
+            try {
+              const res = await agentClient.ackPlaygroundRun(requestId);
+              if (res?.ok !== true) return;
+              setPlaygroundExternalRun({ id: requestId, command });
+            } catch {
+              // ack 失败（已超时回退 freeform）→ 不启动 UniversalPlayground，避免抢 /execute
+            }
+          })();
+        }
+      },
+      {
+        onOpen: () => setAgentSseOk(true),
+        onError: () => setAgentSseOk(false),
+      },
+    );
+    return () => {
+      unsubscribe();
+      setAgentSseOk(false);
+    };
+  }, []);
+
   useEffect(() => {
     if (!session) return;
     const timer = setInterval(() => {
@@ -156,6 +371,222 @@ export function useOrchestrator() {
     }, 2000);
     return () => clearInterval(timer);
   }, [session, vitestState?.running, refreshTestLoopStatus, refreshVitest]);
+
+  const applyImportedEntries = useCallback(
+    (entries: AgentInstructionEntry[]) => {
+      setAgentEntries(entries);
+      setAgentRunStates({});
+      setActiveInstructionId(null);
+      setAgentError(null);
+      setSelectedInstructionId(
+        entries[0]?.instruction.instructionId ?? null,
+      );
+    },
+    [],
+  );
+
+  const importInstructionsFromCase = useCallback(async () => {
+    if (!connectorCaseId) return;
+    setAgentLoading(true);
+    setAgentError(null);
+    try {
+      const res = await caseClient.compileCase(connectorCaseId);
+      applyImportedEntries(
+        toAgentEntries(
+          res.items,
+          `imported from compile ${connectorCaseId}`,
+        ),
+      );
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAgentLoading(false);
+    }
+  }, [connectorCaseId, applyImportedEntries]);
+
+  const importInstructionsFromCompiled = useCallback(() => {
+    if (compiledItems.length === 0) return;
+    const caseId = caseDefinition?.caseId ?? session?.caseId ?? 'panel';
+    applyImportedEntries(
+      toAgentEntries(compiledItems, `synced from case panel (${caseId})`),
+    );
+  }, [
+    compiledItems,
+    caseDefinition?.caseId,
+    session?.caseId,
+    applyImportedEntries,
+  ]);
+
+  const clearAgentInstructions = useCallback(() => {
+    setAgentEntries([]);
+    setSelectedInstructionId(null);
+    setAgentRunStates({});
+    setActiveInstructionId(null);
+    setAgentError(null);
+    setLastInstructionResult(null);
+  }, []);
+
+  const runOneInstruction = useCallback(
+    async (instructionId: string) => {
+      const entry = agentEntries.find(
+        (e) => e.instruction.instructionId === instructionId,
+      );
+      if (!entry) return null;
+
+      const streamId =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `stream-${Date.now()}`;
+      activeStreamIdRef.current = streamId;
+      agentAbortRequestedRef.current = false;
+      setAgentChatFocus(true);
+      setAgentChatMessages([
+        {
+          id: `start-${streamId}`,
+          role: 'system',
+          at: new Date().toISOString(),
+          streamId,
+          text: `运行 Instruction · ${entry.label}`,
+        },
+      ]);
+
+      const startedAt = new Date().toISOString();
+      setActiveInstructionId(instructionId);
+      setAgentRunStates((prev) => ({
+        ...prev,
+        [instructionId]: {
+          instructionId,
+          status: 'running',
+          startedAt,
+        },
+      }));
+
+      try {
+        const result = await agentClient.runInstruction(entry.instruction, {
+          streamId,
+        });
+        const finishedAt = result.finishedAt ?? new Date().toISOString();
+        const status: AgentInstructionRunState['status'] =
+          result.status === 'aborted' || agentAbortRequestedRef.current
+            ? 'aborted'
+            : result.status === 'completed' || result.satisfied
+              ? 'completed'
+              : 'failed';
+        setAgentRunStates((prev) => ({
+          ...prev,
+          [instructionId]: {
+            instructionId,
+            status,
+            result,
+            startedAt,
+            finishedAt,
+          },
+        }));
+        setLastInstructionResult(result);
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setAgentRunStates((prev) => ({
+          ...prev,
+          [instructionId]: {
+            instructionId,
+            status: 'failed',
+            error: message,
+            startedAt,
+            finishedAt: new Date().toISOString(),
+          },
+        }));
+        setAgentChatMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: 'system',
+            at: new Date().toISOString(),
+            streamId,
+            verdict: 'failed',
+            text: `运行失败: ${message}`,
+          },
+        ]);
+        throw err;
+      }
+    },
+    [agentEntries],
+  );
+
+  const clearAgentChat = useCallback(() => {
+    setAgentChatMessages([]);
+    activeStreamIdRef.current = null;
+  }, []);
+
+  const runSelectedInstruction = useCallback(async () => {
+    if (!selectedInstructionId) return;
+    setAgentLoading(true);
+    setAgentError(null);
+    agentAbortRequestedRef.current = false;
+    try {
+      await runOneInstruction(selectedInstructionId);
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActiveInstructionId(null);
+      setAgentLoading(false);
+    }
+  }, [selectedInstructionId, runOneInstruction]);
+
+  const runAllInstructions = useCallback(async () => {
+    if (agentEntries.length === 0) return;
+    setAgentLoading(true);
+    setAgentError(null);
+    agentAbortRequestedRef.current = false;
+    try {
+      for (const entry of agentEntries) {
+        if (agentAbortRequestedRef.current) break;
+        setSelectedInstructionId(entry.instruction.instructionId);
+        const result = await runOneInstruction(
+          entry.instruction.instructionId,
+        );
+        if (agentAbortRequestedRef.current) break;
+        if (result && result.status === 'aborted') break;
+        if (result && !result.satisfied) {
+          setAgentError(
+            `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
+          );
+          break;
+        }
+      }
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActiveInstructionId(null);
+      setAgentLoading(false);
+    }
+  }, [agentEntries, runOneInstruction]);
+
+  const stopAgent = useCallback(async () => {
+    const streamId = activeStreamIdRef.current;
+    agentAbortRequestedRef.current = true;
+    if (!streamId) {
+      setAgentError('当前没有可停止的 Agent 运行');
+      return;
+    }
+    try {
+      await agentClient.abort({ streamId });
+      const instructionId = activeInstructionId;
+      if (instructionId) {
+        setAgentRunStates((prev) => ({
+          ...prev,
+          [instructionId]: {
+            ...prev[instructionId],
+            instructionId,
+            status: 'aborted',
+            finishedAt: new Date().toISOString(),
+          },
+        }));
+      }
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : String(err));
+    }
+  }, [activeInstructionId]);
 
   const compileAll = useCallback(
     async (caseId?: string) => {
@@ -226,6 +657,7 @@ export function useOrchestrator() {
         setSteps(detail.case.steps);
         setPrompt('');
         setTestLoopStatus(null);
+        setConnectorCaseId(caseId);
         setRightPanelView('case');
         await Promise.all([
           refreshArtifacts(caseId),
@@ -478,6 +910,7 @@ export function useOrchestrator() {
     prompt,
     caseOk,
     agentOk,
+    agentHealth,
     executorOk,
     deviceId,
     playgroundOk,
@@ -507,5 +940,27 @@ export function useOrchestrator() {
     refreshCases,
     refreshHealth,
     refreshTestLoopStatus,
+    agentEntries,
+    selectedInstructionId,
+    setSelectedInstructionId,
+    agentRunStates,
+    activeInstructionId,
+    connectorCaseId,
+    setConnectorCaseId,
+    agentError,
+    agentLoading,
+    importInstructionsFromCase,
+    importInstructionsFromCompiled,
+    clearAgentInstructions,
+    runSelectedInstruction,
+    runAllInstructions,
+    stopAgent,
+    agentChatMessages,
+    agentSseOk,
+    agentChatFocus,
+    setAgentChatFocus,
+    clearAgentChat,
+    playgroundExternalRun,
+    clearPlaygroundExternalRun: () => setPlaygroundExternalRun(null),
   };
 }
