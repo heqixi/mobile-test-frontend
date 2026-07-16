@@ -1,11 +1,14 @@
-import { InstructionFormattedList } from './InstructionFormattedList';
+import { PlayCircleOutlined } from '@ant-design/icons';
 import type {
   ConnectedCaseDetailDto,
   ConnectedCaseOutlineDto,
   ConnectedCaseSummaryDto,
   ConnectorStatusDto,
+  AgentHealthDto,
   InstructionDto,
 } from '../../types/console';
+import { AgentStatusBar } from '../agent/AgentStatusBar';
+import { InstructionFormattedList } from './InstructionFormattedList';
 
 type Props = {
   /** case：浏览/编译；agent：加载 Instruction 到队列 */
@@ -19,11 +22,26 @@ type Props = {
   detail: ConnectedCaseDetailDto | null;
   instructions: InstructionDto[];
   loading: boolean;
+  agentOk?: boolean | null;
+  agentHealth?: AgentHealthDto | null;
+  agentLoading?: boolean;
+  /** 当前正在执行的 Instruction */
+  activeInstructionId?: string | null;
   onConnect: () => void;
   onDisconnect: () => void;
   onRefresh: () => void;
   onSelect: (caseId: string) => void;
   onCompileCase: (caseId: string) => void;
+  /** 运行整案（未编译则先编译） */
+  onRunCase?: (caseId: string) => void;
+  /** 单步运行一条 Instruction */
+  onRunInstruction?: (instruction: InstructionDto) => void;
+  /** 就地修改 Instruction 字段 */
+  onUpdateInstruction?: (index: number, next: InstructionDto) => void;
+  /** 将当前 Instruction 列表落盘到用例库 */
+  onSaveInstructions?: () => void;
+  /** 终止 Agent Loop + Midscene */
+  onStop?: () => void;
   onLoadInstructions?: () => void;
 };
 
@@ -33,6 +51,7 @@ type Props = {
 export function CaseLibraryPanel(props: Props) {
   const connected = props.status?.connected === true;
   const isAgent = props.variant === 'agent';
+  const busy = props.loading || props.agentLoading === true;
   const selectedTitle =
     props.outline?.title ?? props.detail?.title ?? props.selectedId;
 
@@ -49,16 +68,14 @@ export function CaseLibraryPanel(props: Props) {
               value={props.libraryUrl}
               onChange={(e) => props.onLibraryUrlChange(e.target.value)}
               placeholder="http://127.0.0.1:4103"
-              disabled={props.loading || connected}
+              disabled={busy || connected}
             />
           </label>
           <div className="omc-actions" style={{ marginLeft: 0 }}>
             <button
               type="button"
               className="omc-btn primary"
-              disabled={
-                props.loading || connected || !props.libraryUrl.trim()
-              }
+              disabled={busy || connected || !props.libraryUrl.trim()}
               onClick={() => void props.onConnect()}
             >
               连接
@@ -66,7 +83,7 @@ export function CaseLibraryPanel(props: Props) {
             <button
               type="button"
               className="omc-btn"
-              disabled={props.loading || !connected}
+              disabled={busy || !connected}
               onClick={() => void props.onDisconnect()}
             >
               断开
@@ -74,7 +91,7 @@ export function CaseLibraryPanel(props: Props) {
             <button
               type="button"
               className="omc-btn"
-              disabled={props.loading || !connected}
+              disabled={busy || !connected}
               onClick={() => void props.onRefresh()}
             >
               刷新列表
@@ -124,18 +141,38 @@ export function CaseLibraryPanel(props: Props) {
                           </p>
                         ) : null}
                       </button>
-                      <button
-                        type="button"
-                        className="omc-btn omc-library-compile-btn"
-                        disabled={props.loading}
-                        title="业务规则编译并落盘"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void props.onCompileCase(item.caseId);
-                        }}
-                      >
-                        编译
-                      </button>
+                      <div className="omc-library-case-actions">
+                        <button
+                          type="button"
+                          className="omc-btn omc-library-compile-btn"
+                          disabled={busy}
+                          title="切步 + LLM 编译并落盘"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void props.onCompileCase(item.caseId);
+                          }}
+                        >
+                          编译
+                        </button>
+                        {props.onRunCase && (
+                          <button
+                            type="button"
+                            className="omc-btn omc-library-run-btn"
+                            disabled={busy}
+                            title={
+                              item.hasCompiled
+                                ? '运行本用例全部 Instruction'
+                                : '先编译再运行'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void props.onRunCase?.(item.caseId);
+                            }}
+                          >
+                            <PlayCircleOutlined />
+                          </button>
+                        )}
+                      </div>
                     </li>
                   ))
                 )}
@@ -174,24 +211,53 @@ export function CaseLibraryPanel(props: Props) {
           <section className="omc-case-library-block">
             <header className="omc-case-library-block-head">
               <h4 className="omc-case-library-block-title">Instructions</h4>
-              {isAgent && props.onLoadInstructions && (
-                <button
-                  type="button"
-                  className="omc-btn primary"
-                  disabled={
-                    props.loading ||
-                    !props.selectedId ||
-                    props.instructions.length === 0
-                  }
-                  onClick={() => void props.onLoadInstructions?.()}
-                >
-                  加载到队列
-                </button>
-              )}
+              <div className="omc-case-library-block-actions">
+                <AgentStatusBar
+                  variant="inline"
+                  agentOk={props.agentOk ?? null}
+                  agentHealth={props.agentHealth ?? null}
+                  activeInstructionId={props.activeInstructionId}
+                  loading={props.agentLoading}
+                  onStop={props.onStop}
+                />
+                {isAgent && props.onLoadInstructions && (
+                  <button
+                    type="button"
+                    className="omc-btn primary"
+                    disabled={
+                      busy ||
+                      !props.selectedId ||
+                      props.instructions.length === 0
+                    }
+                    onClick={() => void props.onLoadInstructions?.()}
+                  >
+                    加载到队列
+                  </button>
+                )}
+                {props.onSaveInstructions && (
+                  <button
+                    type="button"
+                    className="omc-btn"
+                    disabled={
+                      props.loading ||
+                      !props.selectedId ||
+                      props.instructions.length === 0
+                    }
+                    title="保存当前编辑的 Instruction 到用例库"
+                    onClick={() => void props.onSaveInstructions?.()}
+                  >
+                    保存
+                  </button>
+                )}
+              </div>
             </header>
             <InstructionFormattedList
               instructions={props.instructions}
               selectedTitle={selectedTitle}
+              loading={busy}
+              activeInstructionId={props.activeInstructionId}
+              onRunInstruction={props.onRunInstruction}
+              onUpdateInstruction={props.onUpdateInstruction}
               emptyHint={
                 props.selectedId
                   ? '尚未编译 — 点用例右侧「编译」'
