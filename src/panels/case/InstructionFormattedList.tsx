@@ -9,7 +9,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { InstructionDto } from '../../types/console';
+import type {
+  ExpectationEvidenceBindingDto,
+  InstructionDto,
+  StoredVisualEvidenceDto,
+} from '../../types/console';
 
 function Field({
   label,
@@ -36,11 +40,11 @@ function toEditableText(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-function hintsToText(hints: string[] | undefined): string {
-  return hints?.length ? hints.join('\n') : '';
+function listToText(items: string[] | undefined): string {
+  return items?.length ? items.join('\n') : '';
 }
 
-function textToHints(text: string): string[] | undefined {
+function textToList(text: string): string[] | undefined {
   const lines = text
     .split('\n')
     .map((line) => line.trim())
@@ -56,8 +60,8 @@ type EditableFieldProps = {
   placeholder: string;
   disabled?: boolean;
   emptyLabel?: string;
-  /** hints 预览用列表 */
-  hintsPreview?: string[];
+  /** 列表预览（actions / hints） */
+  listPreview?: string[];
   onCommit: (text: string) => void;
 };
 
@@ -75,7 +79,7 @@ function EditableInstructionField({
   placeholder,
   disabled,
   emptyLabel = '（无）',
-  hintsPreview,
+  listPreview,
   onCommit,
 }: EditableFieldProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -127,8 +131,8 @@ function EditableInstructionField({
     );
   }
 
-  const hasContent = hintsPreview
-    ? hintsPreview.length > 0
+  const hasContent = listPreview
+    ? listPreview.length > 0
     : value.trim().length > 0;
 
   return (
@@ -143,11 +147,11 @@ function EditableInstructionField({
         setEditingKey(fieldKey);
       }}
     >
-      {hintsPreview ? (
-        hintsPreview.length > 0 ? (
+      {listPreview ? (
+        listPreview.length > 0 ? (
           <ul className="omc-compile-hints">
-            {hintsPreview.map((hint, i) => (
-              <li key={`${i}-${hint.slice(0, 24)}`}>{hint}</li>
+            {listPreview.map((item, i) => (
+              <li key={`${i}-${item.slice(0, 24)}`}>{item}</li>
             ))}
           </ul>
         ) : (
@@ -168,7 +172,114 @@ type Props = {
   activeInstructionId?: string | null;
   onRunInstruction?: (instruction: InstructionDto) => void;
   onUpdateInstruction?: (index: number, next: InstructionDto) => void;
+  onReviewEvidence?: (
+    index: number,
+    status: 'approved' | 'rejected',
+  ) => void;
 };
+
+function readEvidenceBinding(
+  instruction: InstructionDto,
+): ExpectationEvidenceBindingDto | undefined {
+  const raw = instruction.metadata?.expectationEvidence;
+  if (!raw || typeof raw !== 'object') return undefined;
+  return raw as ExpectationEvidenceBindingDto;
+}
+
+function EvidenceAnchor(props: {
+  binding: ExpectationEvidenceBindingDto;
+  disabled?: boolean;
+  onReview?: (status: 'approved' | 'rejected') => void;
+}) {
+  const { binding, disabled, onReview } = props;
+  const show: StoredVisualEvidenceDto | undefined =
+    binding.candidate?.review.status === 'pending' ||
+    binding.candidate?.validation?.status === 'awaiting_successor' ||
+    binding.candidate?.validation?.status === 'false_positive'
+      ? binding.candidate
+      : binding.golden ?? binding.candidate;
+  if (!show) return null;
+  const pending =
+    show.review.status === 'pending' ||
+    show.validation?.status === 'awaiting_successor';
+  const falsePositive = show.validation?.status === 'false_positive';
+  const truePositive =
+    show.validation?.status === 'true_positive' ||
+    (show.review.status === 'approved' && !falsePositive);
+  const img =
+    show.assets.annotatedDataUrl ??
+    show.assets.screenshotDataUrl ??
+    show.assets.imageHttpUrl;
+
+  const title = falsePositive
+    ? '期望视觉参考（疑似 false-positive）'
+    : pending
+      ? '期望视觉参考（待下游验证）'
+      : truePositive
+        ? '期望视觉参考（Golden / true-positive）'
+        : '期望视觉参考';
+
+  return (
+    <div className="omc-expectation-evidence">
+      <div className="omc-expectation-evidence-head">
+        <strong>{title}</strong>
+        {pending && onReview && (
+          <div className="omc-expectation-evidence-actions">
+            <button
+              type="button"
+              className="omc-btn omc-library-run-btn"
+              disabled={disabled}
+              onClick={() => onReview('approved')}
+            >
+              人工通过
+            </button>
+            <button
+              type="button"
+              className="omc-btn omc-library-stop-btn"
+              disabled={disabled}
+              onClick={() => onReview('rejected')}
+            >
+              驳回
+            </button>
+          </div>
+        )}
+      </div>
+      {img && (
+        <img
+          className="omc-visual-evidence-thumb"
+          src={img}
+          alt="expectation evidence"
+        />
+      )}
+      {show.assets.imageHttpUrl && (
+        <p className="omc-muted">
+          <a href={show.assets.imageHttpUrl} target="_blank" rel="noreferrer">
+            打开参考图
+          </a>
+        </p>
+      )}
+      <p className="omc-muted">
+        {falsePositive
+          ? '下游 Instruction 失败：本图不升 Golden，Replay 不会使用。'
+          : pending
+            ? '本步成功态是下一步的初始条件；需等下一条成功（单步会自动跑下一步验证），或人工核验。末步除外，可直接升 Golden。'
+            : show.review.reviewer === 'case-tail'
+              ? '末步 Golden：无需下游验证。Judge 失败时本图作为 Expectation 参考；下一步会把它当作 PreCondition 参考。'
+              : '已通过下游验证（或人工核验）。Judge 失败时：上一步 Golden=PreCondition 参考，本步 Golden=Expectation 参考。'}
+      </p>
+      {show.regions.length > 0 && (
+        <ul className="omc-compile-hints">
+          {show.regions.map((r) => (
+            <li key={r.id}>
+              {r.label}
+              {r.locateOk ? '' : ' (miss)'} — {r.phrase}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 /**
  * 格式化展示 Instruction 列表；双击字段进入编辑。
@@ -285,18 +396,62 @@ export function InstructionFormattedList(props: Props) {
                   </div>
                 )}
               </Field>
+              {(() => {
+                const binding = readEvidenceBinding(instruction);
+                if (!binding?.candidate && !binding?.golden) return null;
+                return (
+                  <EvidenceAnchor
+                    binding={binding}
+                    disabled={props.loading}
+                    onReview={
+                      props.onReviewEvidence
+                        ? (status) =>
+                            props.onReviewEvidence?.(index, status)
+                        : undefined
+                    }
+                  />
+                );
+              })()}
+              <Field label="actions">
+                {editable ? (
+                  <EditableInstructionField
+                    fieldKey={fieldKey('actions')}
+                    editingKey={editingKey}
+                    setEditingKey={setEditingKey}
+                    value={listToText(instruction.actions)}
+                    listPreview={instruction.actions}
+                    placeholder="每行一条 action（主操作脚本）"
+                    disabled={props.loading}
+                    onCommit={(text) =>
+                      patch({ actions: textToList(text) })
+                    }
+                  />
+                ) : instruction.actions?.length ? (
+                  <div className="omc-instruction-field-preview omc-instruction-field-box">
+                    <ul className="omc-compile-hints">
+                      {instruction.actions.map((action, i) => (
+                        <li key={`${i}-${action.slice(0, 24)}`}>
+                          {action}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <span className="omc-muted">（无）</span>
+                )}
+              </Field>
               <Field label="hints">
                 {editable ? (
                   <EditableInstructionField
                     fieldKey={fieldKey('hints')}
                     editingKey={editingKey}
                     setEditingKey={setEditingKey}
-                    value={hintsToText(instruction.hints)}
-                    hintsPreview={instruction.hints}
-                    placeholder="每行一条 hint"
+                    value={listToText(instruction.hints)}
+                    listPreview={instruction.hints}
+                    placeholder="每行一条 hint（清障/补充）"
                     disabled={props.loading}
                     onCommit={(text) =>
-                      patch({ hints: textToHints(text) })
+                      patch({ hints: textToList(text) })
                     }
                   />
                 ) : instruction.hints?.length ? (
