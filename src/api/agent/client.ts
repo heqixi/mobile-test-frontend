@@ -103,6 +103,7 @@ export const agentClient = {
 
   /**
    * 订阅 Agent Loop SSE。返回关闭函数。
+   * EventSource 断线后会自动重连；onOpen/onError 反映当前就绪态。
    */
   subscribeEvents: (
     onEvent: (event: AgentLoopEventDto) => void,
@@ -120,6 +121,10 @@ export const agentClient = {
     const handle = (type: string) => (ev: MessageEvent) => {
       try {
         const data = JSON.parse(String(ev.data)) as AgentLoopEventDto;
+        // 部分代理会丢掉 event: 名，兜底用 data.type
+        if (!data.type && type && type !== 'message') {
+          (data as { type: string }).type = type;
+        }
         onEvent(data);
       } catch {
         onEvent({
@@ -135,10 +140,12 @@ export const agentClient = {
     const types = [
       'episode.started',
       'turn.user',
+      'turn.precondition',
       'turn.act',
       'turn.playground_run',
       'turn.tool_result',
       'turn.judge',
+      'turn.visual_evidence',
       'episode.completed',
       'episode.failed',
       'episode.aborted',
@@ -148,9 +155,17 @@ export const agentClient = {
       es.addEventListener(t, handle(t) as EventListener);
     }
 
-    // 兜底：无 event 名时按 message
+    // 兜底：无 event 名时按 message（data 内仍有 type）
     es.onmessage = handle('message') as (ev: MessageEvent) => void;
-    es.onerror = (err) => options?.onError?.(err);
+    es.onerror = (err) => {
+      // CONNECTING=0 CONNECTING reconnect; CLOSED=2
+      if (es.readyState === EventSource.CLOSED) {
+        options?.onError?.(err);
+      } else {
+        // 短暂断线重连中
+        options?.onError?.(err);
+      }
+    };
     es.onopen = () => options?.onOpen?.();
 
     return () => {
