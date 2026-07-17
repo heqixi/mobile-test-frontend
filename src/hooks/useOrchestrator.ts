@@ -5,6 +5,14 @@ import { LIBRARY_BASE } from '../api/config';
 import { executorClient } from '../api/executor/client';
 import { healthClient } from '../api/health';
 import { stubClient } from '../api/stubs';
+import {
+  applyVisualEvidenceSseBind,
+  enrichInstructionForRun,
+  findNextInstruction,
+  markPreviousEvidenceFalsePositive,
+  promoteEvidenceAsCaseTail,
+  promotePreviousEvidenceOnSuccessorSuccess,
+} from '../lib/evidence-chain';
 import type { RightPanelView } from '../panels/shell';
 import type {
   AgentChatMessage,
@@ -21,6 +29,7 @@ import type {
   ConnectedCaseOutlineDto,
   ConnectedCaseSummaryDto,
   ConnectedCompiledBundleDto,
+  CompileProgressState,
   ConnectorStatusDto,
   InstructionDto,
   InstructionResultDto,
@@ -86,6 +95,26 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
           .join('\n'),
         collapsedByDefault: long(event.evidence ?? ''),
       };
+    case 'turn.precondition':
+      return {
+        id,
+        role: 'agent',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict: event.met ? 'passed' : 'failed',
+        text: [
+          `Precondition: ${event.met ? 'met' : 'unmet'}`,
+          event.reason ? `reason: ${event.reason}` : undefined,
+          !event.met && event.command
+            ? `recovery: ${event.command}`
+            : undefined,
+          event.evidence ? `evidence: ${event.evidence}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        collapsedByDefault: long(event.evidence ?? ''),
+      };
     case 'turn.playground_run':
       return {
         id,
@@ -122,6 +151,11 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
         verdict: event.satisfied ? 'passed' : 'failed',
         text: [
           `Judge: ${event.satisfied ? 'satisfied' : 'unsatisfied'}`,
+          event.preconditionMet === false
+            ? 'preconditionMet: false（初始条件可能已破坏）'
+            : event.preconditionMet === true
+              ? 'preconditionMet: true'
+              : undefined,
           event.reason ? `reason: ${event.reason}` : undefined,
           event.evidence ? `evidence: ${event.evidence}` : undefined,
         ]
@@ -130,6 +164,45 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
         collapsedByDefault: long(
           `${event.reason ?? ''}\n${event.evidence ?? ''}`,
         ),
+      };
+    case 'turn.visual_evidence':
+      return {
+        id,
+        role: 'system',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        verdict:
+          event.bindAsGolden || event.bindAsCandidate ? 'passed' : undefined,
+        text: [
+          'Visual Evidence',
+          event.bindAsGolden
+            ? 'Judge 成功截图已直接升为 Golden（末步，无需下游验证）'
+            : event.bindAsCandidate
+              ? 'Judge 成功截图已绑定为 candidate（待下游 Instruction 验证后升 Golden）'
+            : event.regions?.length
+              ? event.regions
+                  .map(
+                    (r) =>
+                      `· ${r.label} (${r.locateOk ? 'ok' : 'miss'}): ${r.phrase}`,
+                  )
+                  .join('\n')
+              : '· Judge 截图（未绑定）',
+          event.imageHttpUrl
+            ? `HTTP: ${event.imageHttpUrl}`
+            : event.fileUrl || event.localPath
+              ? `本地文件: ${event.fileUrl ?? event.localPath}`
+              : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        imageUrl:
+          event.annotatedDataUrl ??
+          event.screenshotDataUrl ??
+          event.imageHttpUrl,
+        fileUrl: event.fileUrl,
+        localPath: event.localPath,
+        collapsedByDefault: false,
       };
     case 'episode.completed':
       return {
@@ -262,12 +335,18 @@ export function useOrchestrator() {
   const [libraryInstructions, setLibraryInstructions] = useState<
     InstructionDto[]
   >([]);
+  const libraryInstructionsRef = useRef<InstructionDto[]>([]);
+  libraryInstructionsRef.current = libraryInstructions;
   const [libraryCompiledCount, setLibraryCompiledCount] = useState(0);
+  const [compileProgress, setCompileProgress] =
+    useState<CompileProgressState | null>(null);
 
   const [agentChatMessages, setAgentChatMessages] = useState<
     AgentChatMessage[]
   >([]);
   const [agentSseOk, setAgentSseOk] = useState(false);
+  const [sseEpoch, setSseEpoch] = useState(0);
+  const agentSseOkRef = useRef(false);
   const [agentChatFocus, setAgentChatFocus] = useState(false);
   const [playgroundExternalRun, setPlaygroundExternalRun] = useState<{
     id: string;
@@ -275,6 +354,8 @@ export function useOrchestrator() {
   } | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
   const agentAbortRequestedRef = useRef(false);
+  /** 整案连跑世代号；单步运行时递增以取消进行中的 for 循环 */
+  const libraryRunGenerationRef = useRef(0);
 
   const refreshTestLoopStatus = useCallback(async () => {
     try {
@@ -363,6 +444,33 @@ export function useOrchestrator() {
         setAgentChatMessages((prev) => [...prev, eventToChatMessage(event)]);
 
         if (
+          event.type === 'turn.visual_evidence' &&
+          event.instructionId &&
+          (event.bindAsCandidate || event.bindAsGolden) &&
+          (event.imageHttpUrl ||
+            event.annotatedDataUrl ||
+            event.screenshotDataUrl ||
+            event.localPath)
+        ) {
+          const instructionId = event.instructionId;
+          const as = event.bindAsGolden ? 'golden' : 'candidate';
+          setLibraryInstructions((prev) =>
+            applyVisualEvidenceSseBind(prev, {
+              instructionId,
+              evidenceId: event.evidenceId ?? `ve-${Date.now()}`,
+              at: event.at,
+              as,
+              annotatedDataUrl: event.annotatedDataUrl,
+              screenshotDataUrl: event.screenshotDataUrl,
+              imageHttpUrl: event.imageHttpUrl,
+              localPath: event.localPath,
+              fileUrl: event.fileUrl,
+              regions: event.regions,
+            }),
+          );
+        }
+
+        if (
           event.type === 'turn.playground_run' &&
           event.requestId &&
           event.command
@@ -381,15 +489,22 @@ export function useOrchestrator() {
         }
       },
       {
-        onOpen: () => setAgentSseOk(true),
-        onError: () => setAgentSseOk(false),
+        onOpen: () => {
+          agentSseOkRef.current = true;
+          setAgentSseOk(true);
+        },
+        onError: () => {
+          agentSseOkRef.current = false;
+          setAgentSseOk(false);
+        },
       },
     );
     return () => {
       unsubscribe();
+      agentSseOkRef.current = false;
       setAgentSseOk(false);
     };
-  }, []);
+  }, [sseEpoch]);
 
   useEffect(() => {
     if (!session) return;
@@ -550,31 +665,147 @@ export function useOrchestrator() {
     async (caseId: string) => {
       setLoading(true);
       setError(null);
+      setLibrarySelectedId(caseId);
+      setLibraryInstructions([]);
+      setLibraryCompiledCount(0);
+      setCompileProgress({
+        caseId,
+        total: 0,
+        index: 0,
+        status: 'running',
+        completedCount: 0,
+        message: '准备编译…',
+      });
+      void Promise.all([
+        caseClient.connectorOutline(caseId),
+        caseClient.connectorCase(caseId),
+      ])
+        .then(([outline, detail]) => {
+          setLibraryOutline(outline);
+          setLibraryDetail(detail);
+          setLibraryCaseJson(detail);
+        })
+        .catch(() => undefined);
+
       try {
-        const bundle = await caseClient.connectorCompile(caseId);
-        if (librarySelectedId === caseId) {
-          setLibraryOutline((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  hasCompiled: true,
-                  instructionCount: bundle.instructions?.length,
-                }
-              : prev,
-          );
-          setLibraryDetail((prev) =>
-            prev ? { ...prev, hasCompiled: true } : prev,
-          );
-          applyCompiledBundle(bundle);
-        }
+        const bundle = await caseClient.connectorCompileStream(
+          caseId,
+          (event) => {
+            if (event.type === 'start') {
+              setCompileProgress({
+                caseId,
+                total: event.total,
+                index: 0,
+                status: 'running',
+                completedCount: 0,
+                message: `共 ${event.total} 步，开始编译…`,
+              });
+              return;
+            }
+            if (event.type === 'step_start') {
+              setCompileProgress({
+                caseId,
+                total: event.total,
+                index: event.index,
+                stepOrder: event.stepOrder,
+                stepText: event.stepText,
+                status: 'running',
+                completedCount: event.index,
+                message: `正在编译第 ${event.index + 1}/${event.total} 步`,
+              });
+              return;
+            }
+            if (event.type === 'step_done') {
+              setLibraryInstructions((prev) => {
+                const next = [...prev];
+                // replace or append by index
+                next[event.index] = event.instruction;
+                return next.slice(0, event.index + 1);
+              });
+              setLibraryCompiledCount(event.index + 1);
+              setCompileProgress({
+                caseId,
+                total: event.total,
+                index: event.index,
+                stepOrder: event.stepOrder,
+                stepText: event.instruction.expectation
+                  ? String(event.instruction.expectation).slice(0, 80)
+                  : undefined,
+                status: 'running',
+                completedCount: event.index + 1,
+                message: `已完成 ${event.index + 1}/${event.total} 步`,
+              });
+              return;
+            }
+            if (event.type === 'done') {
+              applyCompiledBundle(event.bundle);
+              setCompileProgress({
+                caseId,
+                total: event.bundle.instructions.length,
+                index: Math.max(0, event.bundle.instructions.length - 1),
+                status: 'done',
+                completedCount: event.bundle.instructions.length,
+                message: `编译完成（${event.bundle.instructions.length} 条）`,
+              });
+              return;
+            }
+            if (event.type === 'error') {
+              setCompileProgress((prev) => ({
+                caseId,
+                total: prev?.total ?? event.total ?? 0,
+                index: event.index ?? prev?.index ?? 0,
+                stepOrder: event.stepOrder ?? prev?.stepOrder,
+                status: 'error',
+                completedCount: prev?.completedCount ?? 0,
+                message: event.message,
+              }));
+            }
+          },
+        );
+
+        setLibraryOutline((prev) =>
+          prev && prev.caseId === caseId
+            ? {
+                ...prev,
+                hasCompiled: true,
+                instructionCount: bundle.instructions?.length,
+              }
+            : prev,
+        );
+        setLibraryDetail((prev) =>
+          prev && prev.caseId === caseId
+            ? { ...prev, hasCompiled: true }
+            : prev,
+        );
+        applyCompiledBundle(bundle);
         await refreshLibraryList();
+
+        // Keep success banner briefly
+        window.setTimeout(() => {
+          setCompileProgress((prev) =>
+            prev?.caseId === caseId && prev.status === 'done' ? null : prev,
+          );
+        }, 2500);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        setCompileProgress((prev) =>
+          prev?.caseId === caseId
+            ? { ...prev, status: 'error', message }
+            : {
+                caseId,
+                total: 0,
+                index: 0,
+                status: 'error',
+                completedCount: 0,
+                message,
+              },
+        );
       } finally {
         setLoading(false);
       }
     },
-    [librarySelectedId, applyCompiledBundle, refreshLibraryList],
+    [applyCompiledBundle, refreshLibraryList],
   );
 
   const updateLibraryCaseJson = useCallback((next: unknown) => {
@@ -588,6 +819,73 @@ export function useOrchestrator() {
       setLibraryInstructions((prev) => {
         const copy = [...prev];
         copy[index] = next;
+        return copy;
+      });
+    },
+    [],
+  );
+
+  const reviewLibraryEvidence = useCallback(
+    (index: number, status: 'approved' | 'rejected') => {
+      setLibraryInstructions((prev) => {
+        const copy = [...prev];
+        const inst = copy[index];
+        if (!inst) return prev;
+        const raw = inst.metadata?.expectationEvidence;
+        if (!raw || typeof raw !== 'object') return prev;
+        const binding = {
+          ...(raw as Record<string, unknown>),
+        } as {
+          expectationSnapshot?: string;
+          golden?: Record<string, unknown>;
+          candidate?: {
+            review?: { status?: string };
+            [k: string]: unknown;
+          };
+          history?: unknown[];
+        };
+        const candidate = binding.candidate;
+        if (!candidate) return prev;
+        const reviewed = {
+          ...candidate,
+          review: {
+            status,
+            reviewedAt: new Date().toISOString(),
+            reviewer: 'human',
+          },
+        };
+        if (status === 'approved') {
+          const history = [
+            ...(Array.isArray(binding.history) ? binding.history : []),
+            ...(binding.golden ? [binding.golden] : []),
+          ];
+          binding.golden = {
+            ...reviewed,
+            validation: {
+              status: 'true_positive',
+              validatedAt: new Date().toISOString(),
+              note: '人工核验通过，升为 Golden',
+            },
+          };
+          binding.candidate = undefined;
+          binding.history = history;
+        } else {
+          binding.candidate = {
+            ...reviewed,
+            validation: {
+              status: 'false_positive',
+              validatedAt: new Date().toISOString(),
+              note: '人工驳回',
+            },
+          };
+        }
+        copy[index] = {
+          ...inst,
+          metadata: {
+            ...(inst.metadata ?? {}),
+            expectationEvidence: binding,
+          },
+        };
         return copy;
       });
     },
@@ -694,7 +992,14 @@ export function useOrchestrator() {
       activeStreamIdRef.current = streamId;
       agentAbortRequestedRef.current = false;
       setAgentChatFocus(true);
-      setAgentChatMessages([
+
+      // SSE 断开时强制重建订阅，否则只有本地 system 气泡、收不到 turn.user
+      if (!agentSseOkRef.current) {
+        setSseEpoch((n) => n + 1);
+        await new Promise((r) => setTimeout(r, 400));
+      }
+
+      const bootMessages: AgentChatMessage[] = [
         {
           id: `start-${streamId}`,
           role: 'system',
@@ -702,7 +1007,18 @@ export function useOrchestrator() {
           streamId,
           text: `运行 Instruction · ${entry.label}`,
         },
-      ]);
+      ];
+      if (!agentSseOkRef.current) {
+        bootMessages.push({
+          id: `sse-warn-${streamId}`,
+          role: 'system',
+          at: new Date().toISOString(),
+          streamId,
+          verdict: 'failed',
+          text: 'Agent SSE 未连接 — 对话流可能收不到 user/act/judge。请确认 agent:serve (:4100) 已启动，并刷新页面。',
+        });
+      }
+      setAgentChatMessages(bootMessages);
 
       const startedAt = new Date().toISOString();
       setActiveInstructionId(instructionId);
@@ -716,7 +1032,11 @@ export function useOrchestrator() {
       }));
 
       try {
-        const result = await agentClient.runInstruction(entry.instruction, {
+        const enriched = enrichInstructionForRun(
+          entry.instruction,
+          libraryInstructionsRef.current,
+        );
+        const result = await agentClient.runInstruction(enriched, {
           streamId,
         });
         const finishedAt = result.finishedAt ?? new Date().toISOString();
@@ -804,17 +1124,51 @@ export function useOrchestrator() {
     setAgentError(null);
     agentAbortRequestedRef.current = false;
     try {
+      let previousInstructionId: string | null = null;
       for (const entry of agentEntries) {
         if (agentAbortRequestedRef.current) break;
         setSelectedInstructionId(entry.instruction.instructionId);
         const result = await runInstructionEntry(entry);
         if (agentAbortRequestedRef.current) break;
         if (result && result.status === 'aborted') break;
+
+        const currentId = entry.instruction.instructionId;
+        if (previousInstructionId) {
+          if (result?.satisfied) {
+            setLibraryInstructions((prev) =>
+              promotePreviousEvidenceOnSuccessorSuccess(
+                prev,
+                previousInstructionId!,
+                currentId,
+              ),
+            );
+          } else {
+            setLibraryInstructions((prev) =>
+              markPreviousEvidenceFalsePositive(
+                prev,
+                previousInstructionId!,
+                currentId,
+                result?.reason,
+              ),
+            );
+          }
+        }
+
         if (result && !result.satisfied) {
           setAgentError(
             `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
           );
           break;
+        }
+        previousInstructionId = currentId;
+        const list = libraryInstructionsRef.current;
+        const isLast =
+          list.length > 0 &&
+          list[list.length - 1]?.instructionId === currentId;
+        if (result?.satisfied && isLast) {
+          setLibraryInstructions((prev) =>
+            promoteEvidenceAsCaseTail(prev, currentId),
+          );
         }
       }
     } catch (err) {
@@ -859,6 +1213,7 @@ export function useOrchestrator() {
   /** 用例列表：运行整案 Instruction（未编译则先编译；已有本地编辑则优先用本地） */
   const runLibraryCase = useCallback(
     async (caseId: string) => {
+      const generation = ++libraryRunGenerationRef.current;
       setLoading(true);
       setAgentLoading(true);
       setError(null);
@@ -868,11 +1223,13 @@ export function useOrchestrator() {
         if (librarySelectedId !== caseId) {
           await selectLibraryCase(caseId);
         }
+        if (libraryRunGenerationRef.current !== generation) return;
         setLoading(true);
         const instructions =
           librarySelectedId === caseId && libraryInstructions.length > 0
             ? libraryInstructions
             : await ensureLibraryCompiled(caseId);
+        if (libraryRunGenerationRef.current !== generation) return;
         if (instructions.length === 0) {
           setError('编译结果为空，无法运行');
           return;
@@ -884,23 +1241,60 @@ export function useOrchestrator() {
         const entries: AgentInstructionEntry[] = instructions.map(
           (instruction, i) => ({
             instruction,
-            label: `${title}${instructions.length > 1 ? ` #${i + 1}` : ''}`,
+            label: `${title} · #${i + 1}`,
             sourceHint: `library:${caseId}`,
           }),
         );
         applyImportedEntries(entries);
         setAgentChatFocus(true);
+        let previousInstructionId: string | null = null;
         for (const entry of entries) {
+          if (libraryRunGenerationRef.current !== generation) break;
           if (agentAbortRequestedRef.current) break;
           setSelectedInstructionId(entry.instruction.instructionId);
           const result = await runInstructionEntry(entry);
+          if (libraryRunGenerationRef.current !== generation) break;
           if (agentAbortRequestedRef.current) break;
           if (result && result.status === 'aborted') break;
+
+          const currentId = entry.instruction.instructionId;
+          if (previousInstructionId) {
+            if (result?.satisfied) {
+              setLibraryInstructions((prev) =>
+                promotePreviousEvidenceOnSuccessorSuccess(
+                  prev,
+                  previousInstructionId!,
+                  currentId,
+                ),
+              );
+            } else {
+              setLibraryInstructions((prev) =>
+                markPreviousEvidenceFalsePositive(
+                  prev,
+                  previousInstructionId!,
+                  currentId,
+                  result?.reason,
+                ),
+              );
+            }
+          }
+
           if (result && !result.satisfied) {
             setAgentError(
               `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
             );
             break;
+          }
+          previousInstructionId = currentId;
+          // 末步成功：无需下游，直接升 Golden（SSE 也可能已 bindAsGolden）
+          const list = libraryInstructionsRef.current;
+          const isLast =
+            list.length > 0 &&
+            list[list.length - 1]?.instructionId === currentId;
+          if (result?.satisfied && isLast) {
+            setLibraryInstructions((prev) =>
+              promoteEvidenceAsCaseTail(prev, currentId),
+            );
           }
         }
       } catch (err) {
@@ -908,9 +1302,11 @@ export function useOrchestrator() {
         setError(message);
         setAgentError(message);
       } finally {
-        setActiveInstructionId(null);
-        setLoading(false);
-        setAgentLoading(false);
+        if (libraryRunGenerationRef.current === generation) {
+          setActiveInstructionId(null);
+          setLoading(false);
+          setAgentLoading(false);
+        }
       }
     },
     [
@@ -925,31 +1321,157 @@ export function useOrchestrator() {
     ],
   );
 
-  /** Instructions 列表：单步运行 */
+  /** Instructions 列表：跑当前一步；成功后若有下一步则只跑下一步做 Golden 验证 */
   const runLibraryInstruction = useCallback(
     async (instruction: InstructionDto) => {
+      // 取消整案连跑 / 其它单步
+      libraryRunGenerationRef.current += 1;
+      const generation = libraryRunGenerationRef.current;
+      agentAbortRequestedRef.current = true;
+      try {
+        const streamId = activeStreamIdRef.current;
+        if (streamId) {
+          await agentClient.abort({ streamId }).catch(() => undefined);
+        }
+      } catch {
+        // ignore
+      }
+      agentAbortRequestedRef.current = false;
+
       setAgentLoading(true);
       setAgentError(null);
-      agentAbortRequestedRef.current = false;
       try {
         const title =
           libraryOutline?.title ?? librarySelectedId ?? 'library';
+        const stepOrder =
+          typeof instruction.metadata?.stepOrder === 'number'
+            ? instruction.metadata.stepOrder
+            : undefined;
         const entry: AgentInstructionEntry = {
           instruction,
-          label: title,
+          label:
+            stepOrder != null ? `${title} · #${stepOrder}` : `${title} · 单步`,
           sourceHint: librarySelectedId
-            ? `library:${librarySelectedId}`
-            : undefined,
+            ? `library:${librarySelectedId}:single`
+            : 'library:single',
         };
         applyImportedEntries([entry]);
         setSelectedInstructionId(instruction.instructionId);
         setAgentChatFocus(true);
-        await runInstructionEntry(entry);
+        if (libraryRunGenerationRef.current !== generation) return;
+
+        const result = await runInstructionEntry(entry);
+        if (libraryRunGenerationRef.current !== generation) return;
+        if (agentAbortRequestedRef.current) return;
+        if (!result || result.status === 'aborted') return;
+
+        const currentId = instruction.instructionId;
+        const next = findNextInstruction(
+          libraryInstructionsRef.current,
+          currentId,
+        );
+
+        if (!result.satisfied) {
+          setAgentError(result.reason || 'unsatisfied');
+          return;
+        }
+
+        // 末步：直接 Golden
+        if (!next) {
+          setLibraryInstructions((prev) =>
+            promoteEvidenceAsCaseTail(prev, currentId),
+          );
+          setAgentChatMessages((prev) => [
+            ...prev,
+            {
+              id: `ve-tail-${Date.now()}`,
+              role: 'system',
+              at: new Date().toISOString(),
+              text: '末步成功 — Visual Evidence 已升为 Golden（无需下游验证）',
+              verdict: 'passed',
+            },
+          ]);
+          return;
+        }
+
+        // 非末步：只再跑下一步，用于验证当前 candidate → Golden
+        const nextOrder =
+          typeof next.metadata?.stepOrder === 'number'
+            ? next.metadata.stepOrder
+            : undefined;
+        const nextEntry: AgentInstructionEntry = {
+          instruction: next,
+          label:
+            nextOrder != null
+              ? `${title} · #${nextOrder}（验证上一步 Golden）`
+              : `${title} · 下一步（验证上一步 Golden）`,
+          sourceHint: librarySelectedId
+            ? `library:${librarySelectedId}:validate-next`
+            : 'library:validate-next',
+        };
+        applyImportedEntries([entry, nextEntry]);
+        setSelectedInstructionId(next.instructionId);
+        setAgentChatMessages((prev) => [
+          ...prev,
+          {
+            id: `ve-validate-${Date.now()}`,
+            role: 'system',
+            at: new Date().toISOString(),
+            text: `单步成功 — 自动运行下一步以验证当前 Visual Evidence（不连跑后续）`,
+          },
+        ]);
+
+        const nextResult = await runInstructionEntry(nextEntry);
+        if (libraryRunGenerationRef.current !== generation) return;
+        if (agentAbortRequestedRef.current) return;
+
+        if (nextResult?.satisfied) {
+          setLibraryInstructions((prev) => {
+            let nextList = promotePreviousEvidenceOnSuccessorSuccess(
+              prev,
+              currentId,
+              next.instructionId,
+            );
+            // 若验证步本身是末步，也升 Golden
+            const still = findNextInstruction(nextList, next.instructionId);
+            if (!still) {
+              nextList = promoteEvidenceAsCaseTail(
+                nextList,
+                next.instructionId,
+              );
+            }
+            return nextList;
+          });
+          setAgentChatMessages((prev) => [
+            ...prev,
+            {
+              id: `ve-ok-${Date.now()}`,
+              role: 'system',
+              at: new Date().toISOString(),
+              text: '下游验证通过 — 当前步 Visual Evidence 已升为 Golden（true-positive）',
+              verdict: 'passed',
+            },
+          ]);
+        } else if (nextResult) {
+          setLibraryInstructions((prev) =>
+            markPreviousEvidenceFalsePositive(
+              prev,
+              currentId,
+              next.instructionId,
+              nextResult.reason,
+            ),
+          );
+          setAgentError(
+            `下游验证失败：${nextResult.reason || 'unsatisfied'} — 当前步 Evidence 标为 false-positive`,
+          );
+        }
       } catch (err) {
         setAgentError(err instanceof Error ? err.message : String(err));
       } finally {
-        setActiveInstructionId(null);
-        setAgentLoading(false);
+        if (libraryRunGenerationRef.current === generation) {
+          setActiveInstructionId(null);
+          setAgentLoading(false);
+        }
       }
     },
     [
@@ -961,6 +1483,7 @@ export function useOrchestrator() {
   );
 
   const stopAgent = useCallback(async () => {
+    libraryRunGenerationRef.current += 1;
     const streamId = activeStreamIdRef.current;
     agentAbortRequestedRef.current = true;
     try {
@@ -1364,6 +1887,7 @@ export function useOrchestrator() {
     libraryCaseJson,
     libraryInstructions,
     libraryCompiledCount,
+    compileProgress,
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
@@ -1373,6 +1897,7 @@ export function useOrchestrator() {
     runLibraryInstruction,
     updateLibraryCaseJson,
     updateLibraryInstruction,
+    reviewLibraryEvidence,
     saveLibraryCompiled,
     persistLibraryRule,
     loadLibraryInstructions,
