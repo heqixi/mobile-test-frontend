@@ -5,6 +5,7 @@ import type {
   ConnectedCaseSummaryDto,
   ConnectorStatusDto,
   AgentHealthDto,
+  CompileProgressState,
   InstructionDto,
 } from '../../types/console';
 import { AgentStatusBar } from '../agent/AgentStatusBar';
@@ -22,6 +23,8 @@ type Props = {
   detail: ConnectedCaseDetailDto | null;
   instructions: InstructionDto[];
   loading: boolean;
+  /** 编译进度（流式） */
+  compileProgress?: CompileProgressState | null;
   agentOk?: boolean | null;
   agentHealth?: AgentHealthDto | null;
   agentLoading?: boolean;
@@ -38,6 +41,10 @@ type Props = {
   onRunInstruction?: (instruction: InstructionDto) => void;
   /** 就地修改 Instruction 字段 */
   onUpdateInstruction?: (index: number, next: InstructionDto) => void;
+  onReviewEvidence?: (
+    index: number,
+    status: 'approved' | 'rejected',
+  ) => void;
   /** 将当前 Instruction 列表落盘到用例库 */
   onSaveInstructions?: () => void;
   /** 终止 Agent Loop + Midscene */
@@ -152,7 +159,12 @@ export function CaseLibraryPanel(props: Props) {
                             void props.onCompileCase(item.caseId);
                           }}
                         >
-                          编译
+                          {props.compileProgress?.caseId === item.caseId &&
+                          props.compileProgress.status === 'running'
+                            ? props.compileProgress.total > 0
+                              ? `编译中 ${props.compileProgress.completedCount}/${props.compileProgress.total}`
+                              : '编译中…'
+                            : '编译'}
                         </button>
                         {props.onRunCase && (
                           <button
@@ -251,6 +263,53 @@ export function CaseLibraryPanel(props: Props) {
                 )}
               </div>
             </header>
+            {props.compileProgress &&
+              props.compileProgress.caseId === props.selectedId && (
+                <div
+                  className={`omc-compile-progress omc-compile-progress-${props.compileProgress.status}`}
+                  role="status"
+                >
+                  <div className="omc-compile-progress-head">
+                    <strong>
+                      {props.compileProgress.status === 'running'
+                        ? '正在编译'
+                        : props.compileProgress.status === 'done'
+                          ? '编译完成'
+                          : '编译失败'}
+                    </strong>
+                    {props.compileProgress.total > 0 && (
+                      <span className="omc-compile-progress-count">
+                        {props.compileProgress.completedCount}/
+                        {props.compileProgress.total}
+                      </span>
+                    )}
+                  </div>
+                  {props.compileProgress.total > 0 && (
+                    <div
+                      className="omc-compile-progress-bar"
+                      aria-hidden
+                    >
+                      <div
+                        className="omc-compile-progress-bar-fill"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (props.compileProgress.completedCount /
+                              props.compileProgress.total) *
+                              100,
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                  <p className="omc-compile-progress-msg">
+                    {props.compileProgress.status === 'running' &&
+                    props.compileProgress.stepText
+                      ? `第 ${(props.compileProgress.index ?? 0) + 1} 步：${props.compileProgress.stepText}`
+                      : props.compileProgress.message}
+                  </p>
+                </div>
+              )}
             <InstructionFormattedList
               instructions={props.instructions}
               selectedTitle={selectedTitle}
@@ -258,10 +317,14 @@ export function CaseLibraryPanel(props: Props) {
               activeInstructionId={props.activeInstructionId}
               onRunInstruction={props.onRunInstruction}
               onUpdateInstruction={props.onUpdateInstruction}
+              onReviewEvidence={props.onReviewEvidence}
               emptyHint={
-                props.selectedId
-                  ? '尚未编译 — 点用例右侧「编译」'
-                  : '选择用例后查看编译结果'
+                props.compileProgress?.status === 'running' &&
+                props.compileProgress.caseId === props.selectedId
+                  ? '编译进行中，完成后的步骤会逐条出现在这里…'
+                  : props.selectedId
+                    ? '尚未编译 — 点用例右侧「编译」'
+                    : '选择用例后查看编译结果'
               }
             />
           </section>
