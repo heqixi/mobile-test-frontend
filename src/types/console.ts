@@ -105,8 +105,78 @@ export interface InstructionResultDto {
   reason: string;
   status: 'completed' | 'failed' | 'aborted' | 'timeout';
   turns: unknown[];
+  visualEvidence?: VisualEvidenceDto;
   finishedAt: string;
 }
+
+export interface VisualEvidenceRegionDto {
+  id: string;
+  label: string;
+  phrase: string;
+  locateOk: boolean;
+  role?: string;
+  rectPx?: { left: number; top: number; width: number; height: number };
+}
+
+export interface VisualEvidenceDto {
+  evidenceId: string;
+  episodeId: string;
+  instructionId: string;
+  annotated?: { dataUrl?: string; width?: number; height?: number };
+  screenshot?: { dataUrl?: string };
+  regions: VisualEvidenceRegionDto[];
+  judgeSatisfied?: boolean;
+}
+
+export interface StoredVisualEvidenceDto {
+  evidenceId: string;
+  createdAt: string;
+  review: {
+    status: 'pending' | 'approved' | 'rejected';
+    reviewedAt?: string;
+    reviewer?: string;
+    note?: string;
+  };
+  validation?: {
+    status: 'awaiting_successor' | 'true_positive' | 'false_positive';
+    successorInstructionId?: string;
+    validatedAt?: string;
+    note?: string;
+  };
+  assets: {
+    screenshotDataUrl?: string;
+    annotatedDataUrl?: string;
+    imageHttpUrl?: string;
+    localPath?: string;
+    fileUrl?: string;
+    width?: number;
+    height?: number;
+  };
+  regions: Array<{
+    id: string;
+    label: string;
+    phrase: string;
+    role: string;
+    locateOk: boolean;
+  }>;
+  textEvidence?: string;
+  judgeReason?: string;
+}
+
+export interface ExpectationEvidenceBindingDto {
+  expectationSnapshot: string;
+  golden?: StoredVisualEvidenceDto;
+  candidate?: StoredVisualEvidenceDto;
+  history?: StoredVisualEvidenceDto[];
+}
+
+/** 上一步 Golden → 本步 PreCondition 视觉参考 */
+export interface PreconditionEvidenceBindingDto {
+  sourceInstructionId: string;
+  sourceExpectationSnapshot?: string;
+  golden: StoredVisualEvidenceDto;
+}
+
 
 /** GET /api/agent/health */
 export interface AgentHealthDto {
@@ -176,6 +246,58 @@ export interface ConnectedCompiledBundleDto {
   sourceTag?: string;
 }
 
+/** 业务库 LLM 编译进度（NDJSON） */
+export type CompileProgressEventDto =
+  | {
+      type: 'start';
+      caseId: string;
+      total: number;
+      steps: Array<{ order: number; stepId: string; text: string }>;
+    }
+  | {
+      type: 'step_start';
+      caseId: string;
+      index: number;
+      total: number;
+      stepOrder: number;
+      stepId: string;
+      stepText: string;
+    }
+  | {
+      type: 'step_done';
+      caseId: string;
+      index: number;
+      total: number;
+      stepOrder: number;
+      instruction: InstructionDto;
+    }
+  | {
+      type: 'done';
+      caseId: string;
+      bundle: ConnectedCompiledBundleDto;
+    }
+  | {
+      type: 'error';
+      caseId?: string;
+      code?: string;
+      message: string;
+      index?: number;
+      total?: number;
+      stepOrder?: number;
+    };
+
+export interface CompileProgressState {
+  caseId: string;
+  total: number;
+  /** 0-based index of current/last step */
+  index: number;
+  stepOrder?: number;
+  stepText?: string;
+  status: 'running' | 'done' | 'error';
+  message?: string;
+  completedCount: number;
+}
+
 export interface ConnectorStatusDto {
   connected: boolean;
   source: { sourceId: string; displayName: string } | null;
@@ -202,10 +324,12 @@ export interface AgentInstructionRunState {
 export type AgentLoopEventType =
   | 'episode.started'
   | 'turn.user'
+  | 'turn.precondition'
   | 'turn.act'
   | 'turn.playground_run'
   | 'turn.tool_result'
   | 'turn.judge'
+  | 'turn.visual_evidence'
   | 'episode.completed'
   | 'episode.failed'
   | 'episode.aborted';
@@ -218,7 +342,7 @@ export interface AgentLoopEventDto {
   instructionId: string;
   round?: number;
   expectationPreview?: string;
-  phase?: 'act' | 'judge';
+  phase?: 'precondition' | 'act' | 'judge';
   text?: string;
   next?: 'act' | 'judge';
   command?: string;
@@ -232,6 +356,21 @@ export interface AgentLoopEventDto {
   satisfied?: boolean;
   reason?: string;
   continue?: boolean;
+  met?: boolean;
+  preconditionMet?: boolean;
+  evidenceId?: string;
+  annotatedDataUrl?: string;
+  screenshotDataUrl?: string;
+  /** 落盘绝对路径 */
+  localPath?: string;
+  /** file:// URL */
+  fileUrl?: string;
+  /** HTTP 可加载图（locate 失败时的 judge 截图） */
+  imageHttpUrl?: string;
+  regions?: VisualEvidenceRegionDto[];
+  judgeSatisfied?: boolean;
+  bindAsCandidate?: boolean;
+  bindAsGolden?: boolean;
   raw?: unknown;
 }
 
@@ -246,6 +385,11 @@ export interface AgentChatMessage {
   verdict?: string;
   /** 超长消息默认折叠 */
   collapsedByDefault?: boolean;
+  /** Visual Evidence 标注图（内联 data URL） */
+  imageUrl?: string;
+  /** Visual Evidence 本地文件路径 / file:// */
+  fileUrl?: string;
+  localPath?: string;
 }
 
 /** 后端 CaseDefinition */
@@ -264,6 +408,7 @@ export interface InstructionDto {
   instructionId: string;
   expectation: string | unknown;
   preconditions?: string | unknown;
+  actions?: string[];
   hints?: string[];
   tools?: unknown;
   timeoutMs?: number;
