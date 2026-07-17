@@ -36,6 +36,7 @@ export function AgentVizPanel(props: Orchestrator) {
     libraryOutline,
     libraryDetail,
     libraryInstructions,
+    compileProgress,
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
@@ -59,6 +60,7 @@ export function AgentVizPanel(props: Orchestrator) {
         detail={libraryDetail}
         instructions={libraryInstructions}
         loading={loading}
+        compileProgress={compileProgress}
         agentOk={agentOk}
         agentHealth={agentHealth}
         agentLoading={agentLoading}
@@ -71,6 +73,7 @@ export function AgentVizPanel(props: Orchestrator) {
         onRunCase={runLibraryCase}
         onRunInstruction={runLibraryInstruction}
         onUpdateInstruction={props.updateLibraryInstruction}
+        onReviewEvidence={props.reviewLibraryEvidence}
         onSaveInstructions={props.saveLibraryCompiled}
         onStop={stopAgent}
         onLoadInstructions={loadLibraryInstructions}

@@ -24,6 +24,7 @@ export function CaseVizPanel(props: Orchestrator) {
     libraryOutline,
     libraryDetail,
     libraryInstructions,
+    compileProgress,
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
@@ -34,6 +35,7 @@ export function CaseVizPanel(props: Orchestrator) {
     stopAgent,
     updateLibraryInstruction,
     saveLibraryCompiled,
+    reviewLibraryEvidence,
   } = props;
 
   return (
@@ -49,6 +51,7 @@ export function CaseVizPanel(props: Orchestrator) {
         detail={libraryDetail}
         instructions={libraryInstructions}
         loading={loading}
+        compileProgress={compileProgress}
         agentOk={agentOk}
         agentHealth={agentHealth}
         agentLoading={agentLoading}
@@ -61,6 +64,7 @@ export function CaseVizPanel(props: Orchestrator) {
         onRunCase={runLibraryCase}
         onRunInstruction={runLibraryInstruction}
         onUpdateInstruction={updateLibraryInstruction}
+        onReviewEvidence={reviewLibraryEvidence}
         onSaveInstructions={saveLibraryCompiled}
         onStop={stopAgent}
       />
