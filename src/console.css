@@ -1099,9 +1099,48 @@
   white-space: nowrap;
 }
 
-.omc-instruction-formatted-card.is-running {
-  border-left-color: #2563eb;
-  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.2);
+.omc-visual-evidence-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  margin-top: 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  object-fit: contain;
+  background: #0f172a;
+}
+
+.omc-visual-evidence-path {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+.omc-visual-evidence-path code {
+  font-size: 11px;
+}
+
+.omc-expectation-evidence {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px dashed #f59e0b;
+  border-radius: 8px;
+  background: #fffbeb;
+}
+
+.omc-expectation-evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.omc-expectation-evidence-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .omc-library-layout {
@@ -1139,6 +1178,71 @@
   flex-shrink: 0;
   padding: 4px 10px;
   font-size: 12px;
+  min-width: 5.5em;
+}
+
+.omc-compile-progress {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #dbeafe;
+  background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+}
+
+.omc-compile-progress-done {
+  border-color: #bbf7d0;
+  background: linear-gradient(180deg, #f0fdf4 0%, #f8fafc 100%);
+}
+
+.omc-compile-progress-error {
+  border-color: #fecaca;
+  background: linear-gradient(180deg, #fef2f2 0%, #f8fafc 100%);
+}
+
+.omc-compile-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.omc-compile-progress-count {
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+  font-size: 12px;
+}
+
+.omc-compile-progress-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.omc-compile-progress-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #2563eb;
+  transition: width 0.25s ease;
+}
+
+.omc-compile-progress-done .omc-compile-progress-bar-fill {
+  background: #16a34a;
+}
+
+.omc-compile-progress-error .omc-compile-progress-bar-fill {
+  background: #dc2626;
+}
+
+.omc-compile-progress-msg {
+  margin: 0;
+  font-size: 12px;
+  color: #334155;
+  line-height: 1.45;
+  word-break: break-word;
 }
 
 .omc-library-case-title {
@@ -1538,4 +1642,37 @@
   .omc-app {
     grid-template-columns: 1fr;
   }
+}
+
+.omc-visual-evidence-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  margin-top: 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  object-fit: contain;
+  background: #0f172a;
+}
+
+.omc-expectation-evidence {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px dashed #f59e0b;
+  border-radius: 8px;
+  background: #fffbeb;
+}
+
+.omc-expectation-evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.omc-expectation-evidence-actions {
+  display: flex;
+  gap: 6px;
 }
