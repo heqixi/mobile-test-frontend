@@ -10,6 +10,7 @@ import type {
   CaseRunDto,
   CaseSummary,
   CompileCaseResponseDto,
+  CompileProgressEventDto,
   ConnectedCaseDetailDto,
   ConnectedCaseOutlineDto,
   ConnectedCaseSummaryDto,
@@ -226,12 +227,76 @@ export const caseClient = {
     );
   },
 
-  /** 业务切步 + LLM 编译并落盘 */
+  /** 业务切步 + LLM 编译并落盘（整包返回，无进度） */
   connectorCompile: async (caseId: string) => {
     return caseApi<ConnectedCompiledBundleDto>(
       `/api/connector/cases/${encodeURIComponent(caseId)}/compile`,
       { method: 'POST', body: '{}' },
     );
+  },
+
+  /**
+   * 流式编译：逐步回调进度；返回最终 bundle。
+   */
+  connectorCompileStream: async (
+    caseId: string,
+    onEvent: (event: CompileProgressEventDto) => void,
+  ): Promise<ConnectedCompiledBundleDto> => {
+    const res = await fetch(
+      `${CASE_BASE}/api/connector/cases/${encodeURIComponent(caseId)}/compile?stream=1`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/x-ndjson',
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      },
+    );
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${res.status} compile stream: ${text}`);
+    }
+    if (!res.body) {
+      throw new Error('compile stream: empty body');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalBundle: ConnectedCompiledBundleDto | null = null;
+    let streamError: string | null = null;
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const event = JSON.parse(trimmed) as CompileProgressEventDto;
+      onEvent(event);
+      if (event.type === 'done') {
+        finalBundle = event.bundle;
+      }
+      if (event.type === 'error') {
+        streamError = event.message || event.code || 'compile failed';
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) handleLine(line);
+    }
+    if (buffer.trim()) handleLine(buffer);
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (!finalBundle) {
+      throw new Error('compile stream ended without done');
+    }
+    return finalBundle;
   },
 
   connectorSyncCompiled: async (
