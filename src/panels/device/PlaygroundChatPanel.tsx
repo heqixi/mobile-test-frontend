@@ -455,6 +455,21 @@ export function PlaygroundChatPanel({
                   text={item.text}
                   collapsedByDefault={item.collapsedByDefault === true}
                 />
+                {item.imageUrl && (
+                  <img
+                    className="omc-visual-evidence-thumb"
+                    src={item.imageUrl}
+                    alt="visual evidence"
+                  />
+                )}
+                {(item.fileUrl || item.localPath) && (
+                  <p className="omc-visual-evidence-path">
+                    <span className="omc-muted">本地文件 </span>
+                    <code title={item.localPath ?? item.fileUrl}>
+                      {item.fileUrl ?? item.localPath}
+                    </code>
+                  </p>
+                )}
               </div>
             ))}
           </div>
