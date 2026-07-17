@@ -88,7 +88,18 @@ export function InstructionCompilePanel({ item, emptyHint }: Props) {
               : '（无）'}
           </pre>
         </Field>
-        <Field label="hints" note="definition.expected">
+        <Field label="actions" note="主操作脚本 → Midscene">
+          {instruction.actions?.length ? (
+            <ul className="omc-compile-hints">
+              {instruction.actions.map((a) => (
+                <li key={a}>{a}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="omc-muted">（无）</span>
+          )}
+        </Field>
+        <Field label="hints" note="清障/补充提示">
           {instruction.hints?.length ? (
             <ul className="omc-compile-hints">
               {instruction.hints.map((h) => (
