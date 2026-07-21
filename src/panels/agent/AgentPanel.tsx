@@ -40,11 +40,23 @@ export function AgentVizPanel(props: Orchestrator) {
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
+    reorderLibraryCases,
     selectLibraryCase,
     compileLibraryCase,
     loadLibraryInstructions,
     runLibraryCase,
     runLibraryInstruction,
+    runLibrarySequentially,
+    compileLibrarySequentially,
+    libraryReports,
+    activeLibraryReport,
+    libraryReportHtmlUrl,
+    libraryReportWritingBack,
+    librarySequentialRunning,
+    refreshLibraryReports,
+    openLibraryReport,
+    closeLibraryReport,
+    writebackLibraryReport,
   } = props;
 
   return (
@@ -65,14 +77,30 @@ export function AgentVizPanel(props: Orchestrator) {
         agentHealth={agentHealth}
         agentLoading={agentLoading}
         activeInstructionId={activeInstructionId}
+        libraryReports={libraryReports}
+        activeLibraryReport={activeLibraryReport}
+        libraryReportHtmlUrl={libraryReportHtmlUrl}
+        libraryReportWritingBack={libraryReportWritingBack}
+        librarySequentialRunning={librarySequentialRunning}
         onConnect={connectCaseLibrary}
         onDisconnect={disconnectCaseLibrary}
         onRefresh={refreshLibraryList}
+        onReorderCases={(caseIds) => {
+          void reorderLibraryCases(caseIds);
+        }}
         onSelect={selectLibraryCase}
         onCompileCase={compileLibraryCase}
         onRunCase={runLibraryCase}
+        onRunLibrarySequentially={runLibrarySequentially}
+        onCompileLibrarySequentially={compileLibrarySequentially}
+        onOpenLibraryReport={openLibraryReport}
+        onCloseLibraryReport={closeLibraryReport}
+        onWritebackLibraryReport={writebackLibraryReport}
+        onRefreshLibraryReports={refreshLibraryReports}
         onRunInstruction={runLibraryInstruction}
         onUpdateInstruction={props.updateLibraryInstruction}
+        onInsertInstruction={props.insertLibraryInstruction}
+        onRemoveInstruction={props.removeLibraryInstruction}
         onReviewEvidence={props.reviewLibraryEvidence}
         onSaveInstructions={props.saveLibraryCompiled}
         onStop={stopAgent}

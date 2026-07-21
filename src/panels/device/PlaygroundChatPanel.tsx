@@ -134,8 +134,34 @@ export function PlaygroundChatPanel({
     sdk.executeAction = async (actionType, value, options) => {
       const agentRunId = pendingAgentRunIdRef.current;
       const startedAt = Date.now();
+      console.log('[playground] executeAction', {
+        actionType,
+        value,
+        options,
+        agentRunId,
+      });
       try {
         const result = await originalExecute(actionType, value, options);
+        console.log('[playground] executeAction result', {
+          actionType,
+          ok: !(
+            result &&
+            typeof result === 'object' &&
+            result !== null &&
+            'error' in result &&
+            (result as { error?: unknown }).error
+          ),
+          resultSummary:
+            result && typeof result === 'object'
+              ? {
+                  error:
+                    'error' in result
+                      ? (result as { error?: unknown }).error
+                      : undefined,
+                  keys: Object.keys(result as object).slice(0, 20),
+                }
+              : result,
+        });
         if (agentRunId) {
           pendingAgentRunIdRef.current = null;
           const err =
@@ -195,7 +221,7 @@ export function PlaygroundChatPanel({
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    const probe = async () => {
       if (!playgroundSDK) {
         setReady(false);
         return;
@@ -206,9 +232,15 @@ export function PlaygroundChatPanel({
       } catch {
         if (!cancelled) setReady(false);
       }
-    })();
+    };
+    void probe();
+    // Playground 晚启动 / 短暂断开时自动重试
+    const timer = setInterval(() => {
+      if (!cancelled) void probe();
+    }, 4000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [playgroundSDK, playgroundOk]);
 

@@ -28,12 +28,26 @@ export function CaseVizPanel(props: Orchestrator) {
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
+    reorderLibraryCases,
     selectLibraryCase,
     compileLibraryCase,
     runLibraryCase,
+    runLibrarySequentially,
+    compileLibrarySequentially,
+    libraryReports,
+    activeLibraryReport,
+    libraryReportHtmlUrl,
+    libraryReportWritingBack,
+    librarySequentialRunning,
+    refreshLibraryReports,
+    openLibraryReport,
+    closeLibraryReport,
+    writebackLibraryReport,
     runLibraryInstruction,
     stopAgent,
     updateLibraryInstruction,
+    insertLibraryInstruction,
+    removeLibraryInstruction,
     saveLibraryCompiled,
     reviewLibraryEvidence,
   } = props;
@@ -56,14 +70,28 @@ export function CaseVizPanel(props: Orchestrator) {
         agentHealth={agentHealth}
         agentLoading={agentLoading}
         activeInstructionId={activeInstructionId}
+        libraryReports={libraryReports}
+        activeLibraryReport={activeLibraryReport}
+        libraryReportHtmlUrl={libraryReportHtmlUrl}
+        libraryReportWritingBack={libraryReportWritingBack}
+        librarySequentialRunning={librarySequentialRunning}
         onConnect={connectCaseLibrary}
         onDisconnect={disconnectCaseLibrary}
         onRefresh={refreshLibraryList}
+        onReorderCases={reorderLibraryCases}
         onSelect={selectLibraryCase}
         onCompileCase={compileLibraryCase}
         onRunCase={runLibraryCase}
+        onRunLibrarySequentially={runLibrarySequentially}
+        onCompileLibrarySequentially={compileLibrarySequentially}
+        onOpenLibraryReport={openLibraryReport}
+        onCloseLibraryReport={closeLibraryReport}
+        onWritebackLibraryReport={writebackLibraryReport}
+        onRefreshLibraryReports={refreshLibraryReports}
         onRunInstruction={runLibraryInstruction}
         onUpdateInstruction={updateLibraryInstruction}
+        onInsertInstruction={insertLibraryInstruction}
+        onRemoveInstruction={removeLibraryInstruction}
         onReviewEvidence={reviewLibraryEvidence}
         onSaveInstructions={saveLibraryCompiled}
         onStop={stopAgent}
