@@ -95,7 +95,7 @@ export const executorClient = {
   },
 
   /** 自然语言直控（不进 Agent Episode） */
-  freeformExecute: (prompt: string) =>
+  freeformExecute: (prompt: string, opts?: { maxActions?: number }) =>
     executor<{
       ok: boolean;
       prompt?: string;
@@ -105,7 +105,12 @@ export const executorClient = {
       report?: unknown;
     }>('/freeform/execute', {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({
+        prompt,
+        ...(opts?.maxActions !== undefined
+          ? { maxActions: opts.maxActions }
+          : {}),
+      }),
     }).then((r) => ({
       ok: r.ok,
       prompt,
