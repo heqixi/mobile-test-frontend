@@ -1,3 +1,10 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { PlayCircleOutlined } from '@ant-design/icons';
 import type {
   ConnectedCaseDetailDto,
@@ -7,9 +14,43 @@ import type {
   AgentHealthDto,
   CompileProgressState,
   InstructionDto,
+  LibraryRunReportDto,
+  LibraryRunReportSummaryItemDto,
 } from '../../types/console';
 import { AgentStatusBar } from '../agent/AgentStatusBar';
 import { InstructionFormattedList } from './InstructionFormattedList';
+import { LibraryRunReportView } from './LibraryRunReportView';
+
+const LONG_PRESS_MS = 320;
+const MOVE_CANCEL_PX = 16;
+
+/** 列表以远端顺序为准（刷新 / 回写后同步） */
+function reconcileOrderIds(
+  _prev: string[],
+  list: ConnectedCaseSummaryDto[],
+): string[] {
+  return list.map((c) => c.caseId);
+}
+
+function reorderCaseIds(
+  ids: string[],
+  fromId: string,
+  overId: string,
+  before: boolean,
+): string[] {
+  if (fromId === overId) return ids;
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(overId);
+  if (from < 0 || to < 0) return ids;
+  const next = ids.slice();
+  next.splice(from, 1);
+  let insertAt = next.indexOf(overId);
+  if (insertAt < 0) return ids;
+  if (!before) insertAt += 1;
+  next.splice(insertAt, 0, fromId);
+  if (next.every((id, i) => id === ids[i])) return ids;
+  return next;
+}
 
 type Props = {
   /** case：浏览/编译；agent：加载 Instruction 到队列 */
@@ -30,17 +71,47 @@ type Props = {
   agentLoading?: boolean;
   /** 当前正在执行的 Instruction */
   activeInstructionId?: string | null;
+  /** 用例库运行报告列表（下拉） */
+  libraryReports?: LibraryRunReportSummaryItemDto[];
+  /** 当前打开的运行报告 */
+  activeLibraryReport?: LibraryRunReportDto | null;
+  libraryReportHtmlUrl?: string | null;
+  libraryReportWritingBack?: boolean;
+  /** 依次运行中 */
+  librarySequentialRunning?: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
   onRefresh: () => void;
+  /** 拖拽重排后回写业务源（CSV） */
+  onReorderCases?: (caseIds: string[]) => Promise<void> | void;
   onSelect: (caseId: string) => void;
   onCompileCase: (caseId: string) => void;
   /** 运行整案（未编译则先编译） */
   onRunCase?: (caseId: string) => void;
+  /**
+   * 依次运行选中用例；未传 / 空数组时跑全部。
+   */
+  onRunLibrarySequentially?: (caseIds?: string[]) => void;
+  /**
+   * 依次编译选中用例；未传 / 空数组时编译全部。
+   */
+  onCompileLibrarySequentially?: (caseIds?: string[]) => void;
+  /** 打开某份运行报告 */
+  onOpenLibraryReport?: (reportId: string) => void;
+  onCloseLibraryReport?: () => void;
+  onWritebackLibraryReport?: () => void;
+  onRefreshLibraryReports?: () => void;
   /** 单步运行一条 Instruction */
   onRunInstruction?: (instruction: InstructionDto) => void;
   /** 就地修改 Instruction 字段 */
   onUpdateInstruction?: (index: number, next: InstructionDto) => void;
+  /** 在条目上方/下方插入空白 Instruction */
+  onInsertInstruction?: (
+    index: number,
+    position: 'before' | 'after',
+  ) => void;
+  /** 删除条目 */
+  onRemoveInstruction?: (index: number) => void;
   onReviewEvidence?: (
     index: number,
     status: 'approved' | 'rejected',
@@ -58,9 +129,227 @@ type Props = {
 export function CaseLibraryPanel(props: Props) {
   const connected = props.status?.connected === true;
   const isAgent = props.variant === 'agent';
-  const busy = props.loading || props.agentLoading === true;
   const selectedTitle =
     props.outline?.title ?? props.detail?.title ?? props.selectedId;
+  const reports = props.libraryReports ?? [];
+
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  /** 仅影响运行/编译顺序；caseId 不变，回写仍按原始用例关联 */
+  const [orderIds, setOrderIds] = useState<string[]>([]);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [reorderSaving, setReorderSaving] = useState(false);
+  const busy =
+    props.loading || props.agentLoading === true || reorderSaving;
+  const dragRef = useRef<{
+    caseId: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    longPressTimer: number | null;
+    armed: boolean;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const endDragRef = useRef<() => void>(() => undefined);
+  const orderIdsRef = useRef(orderIds);
+  const orderAtDragStartRef = useRef<string[] | null>(null);
+  orderIdsRef.current = orderIds;
+
+  useEffect(() => {
+    // 拖拽中保留本地顺序，避免列表刷新打断
+    if (draggingId || reorderSaving) return;
+    setOrderIds((prev) => reconcileOrderIds(prev, props.list));
+    const valid = new Set(props.list.map((c) => c.caseId));
+    setCheckedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      if (!changed && next.size === prev.size) return prev;
+      return next;
+    });
+  }, [props.list, draggingId, reorderSaving]);
+
+  const byId = useMemo(() => {
+    const map = new Map<string, ConnectedCaseSummaryDto>();
+    for (const item of props.list) map.set(item.caseId, item);
+    return map;
+  }, [props.list]);
+
+  const orderedList = useMemo(() => {
+    const items: ConnectedCaseSummaryDto[] = [];
+    for (const id of orderIds) {
+      const item = byId.get(id);
+      if (item) items.push(item);
+    }
+    return items;
+  }, [orderIds, byId]);
+
+  const allIds = orderIds;
+  const checkedCount = checkedIds.size;
+  const allChecked =
+    allIds.length > 0 && allIds.every((id) => checkedIds.has(id));
+  const someChecked = checkedCount > 0 && !allChecked;
+  /** 未勾选时默认全部；勾选时按当前列表顺序 */
+  const targetIds =
+    checkedCount > 0
+      ? allIds.filter((id) => checkedIds.has(id))
+      : allIds;
+  const targetCount = targetIds.length;
+
+  const toggleChecked = (caseId: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(caseId)) next.delete(caseId);
+      else next.add(caseId);
+      return next;
+    });
+  };
+
+  const toggleCheckAll = () => {
+    setCheckedIds((prev) => {
+      if (allIds.length === 0) return prev;
+      if (allIds.every((id) => prev.has(id))) return new Set();
+      return new Set(allIds);
+    });
+  };
+
+  const clearDragTimer = () => {
+    const d = dragRef.current;
+    if (d?.longPressTimer != null) {
+      window.clearTimeout(d.longPressTimer);
+      d.longPressTimer = null;
+    }
+  };
+
+  endDragRef.current = () => {
+    const d = dragRef.current;
+    const moved = Boolean(d?.moved);
+    const startOrder = orderAtDragStartRef.current;
+    clearDragTimer();
+    if (d?.armed) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    }
+    dragRef.current = null;
+    orderAtDragStartRef.current = null;
+    setDraggingId(null);
+
+    if (!moved || !startOrder || !props.onReorderCases) return;
+    const next = orderIdsRef.current;
+    if (next.length === 0) return;
+    if (next.join('\0') === startOrder.join('\0')) return;
+    setReorderSaving(true);
+    void Promise.resolve(props.onReorderCases(next))
+      .catch((err) => {
+        console.error('reorder cases failed', err);
+        // 回写失败时恢复拖拽前顺序
+        setOrderIds(startOrder);
+      })
+      .finally(() => setReorderSaving(false));
+  };
+
+  // 拖动时用 window 监听，避免列表重排后丢失 pointer 事件
+  useEffect(() => {
+    if (!draggingId) return;
+
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d?.armed || d.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      d.moved = true;
+
+      // 当前拖动项 pointer-events:none，才能命中下方行
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const row = el?.closest('[data-case-id]') as HTMLElement | null;
+      const overId = row?.dataset.caseId;
+      if (!overId || overId === d.caseId) return;
+
+      const rect = row.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      setOrderIds((prev) => reorderCaseIds(prev, d.caseId, overId, before));
+    };
+
+    const onUp = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.pointerId !== e.pointerId) return;
+      endDragRef.current();
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [draggingId]);
+
+  const onRowPointerDown = (
+    e: ReactPointerEvent<HTMLLIElement>,
+    caseId: string,
+  ) => {
+    if (busy || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    // 仅排除勾选与右侧操作；标题区域也可长按拖动
+    if (
+      target?.closest(
+        'label.omc-library-case-check, .omc-library-case-actions, input[type="checkbox"]',
+      )
+    ) {
+      return;
+    }
+    clearDragTimer();
+    dragRef.current = {
+      caseId,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      longPressTimer: window.setTimeout(() => {
+        const d = dragRef.current;
+        if (!d || d.caseId !== caseId) return;
+        d.armed = true;
+        orderAtDragStartRef.current = orderIdsRef.current.slice();
+        setDraggingId(caseId);
+      }, LONG_PRESS_MS),
+      armed: false,
+      moved: false,
+    };
+  };
+
+  const onRowPointerMove = (e: ReactPointerEvent<HTMLLIElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId || d.armed) return;
+    // 长按触发前若明显移动，取消（避免误触滚动）
+    if (
+      Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > MOVE_CANCEL_PX
+    ) {
+      clearDragTimer();
+      dragRef.current = null;
+    }
+  };
+
+  const onRowPointerUp = (e: ReactPointerEvent<HTMLLIElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    // 尚未进入拖动：普通点击
+    if (!d.armed) {
+      clearDragTimer();
+      dragRef.current = null;
+    }
+  };
+
+  const onRowPointerCancel = () => {
+    if (!dragRef.current?.armed) {
+      clearDragTimer();
+      dragRef.current = null;
+    }
+  };
 
   return (
     <section className="omc-section omc-case-library omc-case-library-stack">
@@ -109,225 +398,391 @@ export function CaseLibraryPanel(props: Props) {
 
       {connected && (
         <>
-          {/* 2. 原始用例列表 + 右侧 JSON 预览 */}
+          {/* 2. 原始用例列表 + 右侧 JSON 预览 / 运行报告 */}
           <section className="omc-case-library-block">
-            <h4 className="omc-case-library-block-title">用例列表</h4>
-            <div className="omc-library-cases-split">
-              <ol className="omc-instruction-queue omc-library-list">
-                {props.list.length === 0 ? (
-                  <p className="omc-muted">无匹配用例</p>
-                ) : (
-                  props.list.map((item) => (
-                    <li
-                      key={item.caseId}
-                      className={`omc-step-item omc-instruction-item omc-library-case-row ${
-                        props.selectedId === item.caseId ? 'selected' : ''
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="omc-step-select"
-                        onClick={() => props.onSelect(item.caseId)}
-                      >
-                        <div className="omc-instruction-item-head">
-                          <strong>{item.title}</strong>
-                          <span
-                            className={`omc-phase-badge phase-${
-                              item.hasCompiled ? 'completed' : 'idle'
-                            }`}
-                          >
-                            {item.hasCompiled ? '已编译' : '未编译'}
-                          </span>
-                          {item.priority && (
-                            <span className="omc-muted">{item.priority}</span>
-                          )}
-                        </div>
-                        {item.path?.length ? (
-                          <p className="omc-muted omc-instruction-preview">
-                            {item.path.join(' / ')}
-                          </p>
-                        ) : null}
-                      </button>
-                      <div className="omc-library-case-actions">
-                        <button
-                          type="button"
-                          className="omc-btn omc-library-compile-btn"
-                          disabled={busy}
-                          title="切步 + LLM 编译并落盘"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void props.onCompileCase(item.caseId);
-                          }}
-                        >
-                          {props.compileProgress?.caseId === item.caseId &&
-                          props.compileProgress.status === 'running'
-                            ? props.compileProgress.total > 0
-                              ? `编译中 ${props.compileProgress.completedCount}/${props.compileProgress.total}`
-                              : '编译中…'
-                            : '编译'}
-                        </button>
-                        {props.onRunCase && (
-                          <button
-                            type="button"
-                            className="omc-btn omc-library-run-btn"
-                            disabled={busy}
-                            title={
-                              item.hasCompiled
-                                ? '运行本用例全部 Instruction'
-                                : '先编译再运行'
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void props.onRunCase?.(item.caseId);
-                            }}
-                          >
-                            <PlayCircleOutlined />
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))
-                )}
-              </ol>
-              <div className="omc-library-case-preview">
-                {!props.selectedId ? (
-                  <p className="omc-muted">选择左侧用例查看 JSON</p>
-                ) : props.detail && props.detail.caseId === props.selectedId ? (
-                  <>
-                    <h5 className="omc-library-case-preview-title">
-                      {props.detail.title}
-                    </h5>
-                    <pre className="omc-json omc-library-case-json">
-                      {JSON.stringify(
-                        props.detail.sourceFields ?? {
-                          用例标题: props.detail.title,
-                          前提条件: props.detail.preconditions ?? '',
-                          操作步骤: props.detail.stepsText,
-                          预期结果: props.detail.expectedText,
-                          用例等级: props.detail.priority ?? '',
-                          目录: props.detail.path ?? [],
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
-                  </>
-                ) : (
-                  <p className="omc-muted">加载中…</p>
-                )}
+            <header className="omc-case-library-block-head omc-library-list-header-bar">
+              <div className="omc-library-list-header-left">
+                <h4 className="omc-case-library-block-title">用例列表</h4>
+                <label className="omc-library-check-all" title="全选 / 取消全选">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someChecked;
+                    }}
+                    disabled={busy || allIds.length === 0}
+                    onChange={toggleCheckAll}
+                  />
+                  <span className="omc-library-case-count">
+                    {checkedCount > 0
+                      ? `已选 ${checkedCount} / ${props.list.length}`
+                      : `共 ${props.list.length} 条（未选=全部）`}
+                  </span>
+                </label>
+                <span className="omc-muted omc-library-reorder-hint">
+                  {reorderSaving
+                    ? '正在保存顺序…'
+                    : '长按拖动调整顺序（自动回写 CSV）'}
+                </span>
               </div>
-            </div>
-          </section>
-
-          {/* 3. 编译后的 Instruction 列表 */}
-          <section className="omc-case-library-block">
-            <header className="omc-case-library-block-head">
-              <h4 className="omc-case-library-block-title">Instructions</h4>
-              <div className="omc-case-library-block-actions">
-                <AgentStatusBar
-                  variant="inline"
-                  agentOk={props.agentOk ?? null}
-                  agentHealth={props.agentHealth ?? null}
-                  activeInstructionId={props.activeInstructionId}
-                  loading={props.agentLoading}
-                  onStop={props.onStop}
-                />
-                {isAgent && props.onLoadInstructions && (
-                  <button
-                    type="button"
-                    className="omc-btn primary"
-                    disabled={
-                      busy ||
-                      !props.selectedId ||
-                      props.instructions.length === 0
-                    }
-                    onClick={() => void props.onLoadInstructions?.()}
-                  >
-                    加载到队列
-                  </button>
-                )}
-                {props.onSaveInstructions && (
+              <div className="omc-library-list-header-meta">
+                {props.onCompileLibrarySequentially && (
                   <button
                     type="button"
                     className="omc-btn"
-                    disabled={
-                      props.loading ||
-                      !props.selectedId ||
-                      props.instructions.length === 0
+                    disabled={busy || targetCount === 0}
+                    title={
+                      checkedCount > 0
+                        ? `依次编译已选 ${checkedCount} 条`
+                        : '未勾选：依次编译全部用例'
                     }
-                    title="保存当前编辑的 Instruction 到用例库"
-                    onClick={() => void props.onSaveInstructions?.()}
+                    onClick={() =>
+                      void props.onCompileLibrarySequentially?.(targetIds)
+                    }
                   >
-                    保存
+                    {props.compileProgress?.status === 'running'
+                      ? '编译中…'
+                      : '编译'}
                   </button>
                 )}
+                {props.onRunLibrarySequentially && (
+                  <button
+                    type="button"
+                    className="omc-btn primary omc-library-run-all-btn"
+                    disabled={
+                      busy ||
+                      props.librarySequentialRunning ||
+                      targetCount === 0
+                    }
+                    title={
+                      checkedCount > 0
+                        ? `依次运行已选 ${checkedCount} 条并生成报告`
+                        : '未勾选：依次运行全部用例并生成报告'
+                    }
+                    onClick={() =>
+                      void props.onRunLibrarySequentially?.(targetIds)
+                    }
+                  >
+                    <PlayCircleOutlined />
+                    {props.librarySequentialRunning ? '运行中…' : '开始'}
+                  </button>
+                )}
+                <label className="omc-library-report-select">
+                  <span className="omc-muted">运行报告</span>
+                  <select
+                    value={props.activeLibraryReport?.reportId ?? ''}
+                    disabled={busy && !props.activeLibraryReport}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      if (!id) {
+                        props.onCloseLibraryReport?.();
+                        return;
+                      }
+                      void props.onOpenLibraryReport?.(id);
+                    }}
+                    onFocus={() => void props.onRefreshLibraryReports?.()}
+                  >
+                    <option value="">选择报告…</option>
+                    {reports.map((r) => (
+                      <option key={r.reportId} value={r.reportId}>
+                        {new Date(r.createdAt).toLocaleString()} ·{' '}
+                        {r.summary.passed}/{r.summary.total} 通过
+                        {r.writtenBackAt ? ' · 已回写' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
             </header>
-            {props.compileProgress &&
-              props.compileProgress.caseId === props.selectedId && (
-                <div
-                  className={`omc-compile-progress omc-compile-progress-${props.compileProgress.status}`}
-                  role="status"
+
+            {props.activeLibraryReport ? (
+              <LibraryRunReportView
+                report={props.activeLibraryReport}
+                htmlUrl={props.libraryReportHtmlUrl}
+                writingBack={props.libraryReportWritingBack}
+                onClose={() => props.onCloseLibraryReport?.()}
+                onWriteback={() => void props.onWritebackLibraryReport?.()}
+              />
+            ) : (
+              <div className="omc-library-cases-split">
+                <ol
+                  className={`omc-instruction-queue omc-library-list${
+                    draggingId ? ' is-reordering' : ''
+                  }`}
                 >
-                  <div className="omc-compile-progress-head">
-                    <strong>
-                      {props.compileProgress.status === 'running'
-                        ? '正在编译'
-                        : props.compileProgress.status === 'done'
-                          ? '编译完成'
-                          : '编译失败'}
-                    </strong>
-                    {props.compileProgress.total > 0 && (
-                      <span className="omc-compile-progress-count">
-                        {props.compileProgress.completedCount}/
-                        {props.compileProgress.total}
-                      </span>
-                    )}
-                  </div>
-                  {props.compileProgress.total > 0 && (
-                    <div
-                      className="omc-compile-progress-bar"
-                      aria-hidden
-                    >
-                      <div
-                        className="omc-compile-progress-bar-fill"
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            (props.compileProgress.completedCount /
-                              props.compileProgress.total) *
-                              100,
-                          )}%`,
-                        }}
-                      />
-                    </div>
+                  {orderedList.length === 0 ? (
+                    <p className="omc-muted">无匹配用例</p>
+                  ) : (
+                    orderedList.map((item, index) => {
+                      const checked = checkedIds.has(item.caseId);
+                      const isDragging = draggingId === item.caseId;
+                      return (
+                        <li
+                          key={item.caseId}
+                          data-case-id={item.caseId}
+                          className={`omc-step-item omc-instruction-item omc-library-case-row ${
+                            props.selectedId === item.caseId ? 'selected' : ''
+                          } ${checked ? 'checked' : ''} ${
+                            isDragging ? 'is-dragging' : ''
+                          }`}
+                          onPointerDown={(e) =>
+                            onRowPointerDown(e, item.caseId)
+                          }
+                          onPointerMove={onRowPointerMove}
+                          onPointerUp={onRowPointerUp}
+                          onPointerCancel={onRowPointerCancel}
+                          onContextMenu={(e) => {
+                            if (draggingId || dragRef.current?.armed) {
+                              e.preventDefault();
+                            }
+                          }}
+                        >
+                          <span
+                            className="omc-library-case-order"
+                            title="运行序号（长按整行可拖动重排）"
+                          >
+                            {index + 1}
+                          </span>
+                          <label
+                            className="omc-library-case-check"
+                            onClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={busy}
+                              onChange={() => toggleChecked(item.caseId)}
+                            />
+                          </label>
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            className="omc-step-select"
+                            onClick={() => {
+                              if (suppressClickRef.current) return;
+                              props.onSelect(item.caseId);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                if (!suppressClickRef.current) {
+                                  props.onSelect(item.caseId);
+                                }
+                              }
+                            }}
+                          >
+                            <div className="omc-instruction-item-head">
+                              <strong>{item.title}</strong>
+                              <span
+                                className={`omc-phase-badge phase-${
+                                  item.hasCompiled ? 'completed' : 'idle'
+                                }`}
+                              >
+                                {item.hasCompiled ? '已编译' : '未编译'}
+                              </span>
+                              {item.priority && (
+                                <span className="omc-muted">
+                                  {item.priority}
+                                </span>
+                              )}
+                            </div>
+                            {item.path?.length ? (
+                              <p className="omc-muted omc-instruction-preview">
+                                {item.path.join(' / ')}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div
+                            className="omc-library-case-actions"
+                            onPointerDown={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              className="omc-btn omc-library-compile-btn"
+                              disabled={busy}
+                              title="切步 + LLM 编译并落盘"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void props.onCompileCase(item.caseId);
+                              }}
+                            >
+                              {props.compileProgress?.caseId === item.caseId &&
+                              props.compileProgress.status === 'running'
+                                ? props.compileProgress.total > 0
+                                  ? `编译中 ${props.compileProgress.completedCount}/${props.compileProgress.total}`
+                                  : '编译中…'
+                                : '编译'}
+                            </button>
+                            {props.onRunCase && (
+                              <button
+                                type="button"
+                                className="omc-btn omc-library-run-btn"
+                                disabled={busy}
+                                title={
+                                  item.hasCompiled
+                                    ? '运行本用例全部 Instruction'
+                                    : '先编译再运行'
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void props.onRunCase?.(item.caseId);
+                                }}
+                              >
+                                <PlayCircleOutlined />
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })
                   )}
-                  <p className="omc-compile-progress-msg">
-                    {props.compileProgress.status === 'running' &&
-                    props.compileProgress.stepText
-                      ? `第 ${(props.compileProgress.index ?? 0) + 1} 步：${props.compileProgress.stepText}`
-                      : props.compileProgress.message}
-                  </p>
+                </ol>
+                <div className="omc-library-case-preview">
+                  {!props.selectedId ? (
+                    <p className="omc-muted">选择左侧用例查看 JSON</p>
+                  ) : props.detail &&
+                    props.detail.caseId === props.selectedId ? (
+                    <>
+                      <h5 className="omc-library-case-preview-title">
+                        {props.detail.title}
+                      </h5>
+                      <pre className="omc-json omc-library-case-json">
+                        {JSON.stringify(
+                          props.detail.sourceFields ?? {
+                            用例标题: props.detail.title,
+                            前提条件: props.detail.preconditions ?? '',
+                            操作步骤: props.detail.stepsText,
+                            预期结果: props.detail.expectedText,
+                            用例等级: props.detail.priority ?? '',
+                            目录: props.detail.path ?? [],
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </>
+                  ) : (
+                    <p className="omc-muted">加载中…</p>
+                  )}
                 </div>
-              )}
-            <InstructionFormattedList
-              instructions={props.instructions}
-              selectedTitle={selectedTitle}
-              loading={busy}
-              activeInstructionId={props.activeInstructionId}
-              onRunInstruction={props.onRunInstruction}
-              onUpdateInstruction={props.onUpdateInstruction}
-              onReviewEvidence={props.onReviewEvidence}
-              emptyHint={
-                props.compileProgress?.status === 'running' &&
-                props.compileProgress.caseId === props.selectedId
-                  ? '编译进行中，完成后的步骤会逐条出现在这里…'
-                  : props.selectedId
-                    ? '尚未编译 — 点用例右侧「编译」'
-                    : '选择用例后查看编译结果'
-              }
-            />
+              </div>
+            )}
           </section>
+
+          {/* 3. 编译后的 Instruction 列表 */}
+          {!props.activeLibraryReport && (
+            <section className="omc-case-library-block">
+              <header className="omc-case-library-block-head">
+                <h4 className="omc-case-library-block-title">Instructions</h4>
+                <div className="omc-case-library-block-actions">
+                  <AgentStatusBar
+                    variant="inline"
+                    agentOk={props.agentOk ?? null}
+                    agentHealth={props.agentHealth ?? null}
+                    activeInstructionId={props.activeInstructionId}
+                    loading={props.agentLoading}
+                    onStop={props.onStop}
+                  />
+                  {isAgent && props.onLoadInstructions && (
+                    <button
+                      type="button"
+                      className="omc-btn primary"
+                      disabled={
+                        busy ||
+                        !props.selectedId ||
+                        props.instructions.length === 0
+                      }
+                      onClick={() => void props.onLoadInstructions?.()}
+                    >
+                      加载到队列
+                    </button>
+                  )}
+                  {props.onSaveInstructions && (
+                    <button
+                      type="button"
+                      className="omc-btn"
+                      disabled={
+                        props.loading ||
+                        !props.selectedId ||
+                        props.instructions.length === 0
+                      }
+                      title="保存当前编辑的 Instruction 到用例库"
+                      onClick={() => void props.onSaveInstructions?.()}
+                    >
+                      保存
+                    </button>
+                  )}
+                </div>
+              </header>
+              {props.compileProgress &&
+                props.compileProgress.caseId === props.selectedId && (
+                  <div
+                    className={`omc-compile-progress omc-compile-progress-${props.compileProgress.status}`}
+                    role="status"
+                  >
+                    <div className="omc-compile-progress-head">
+                      <strong>
+                        {props.compileProgress.status === 'running'
+                          ? '正在编译'
+                          : props.compileProgress.status === 'done'
+                            ? '编译完成'
+                            : '编译失败'}
+                      </strong>
+                      {props.compileProgress.total > 0 && (
+                        <span className="omc-compile-progress-count">
+                          {props.compileProgress.completedCount}/
+                          {props.compileProgress.total}
+                        </span>
+                      )}
+                    </div>
+                    {props.compileProgress.total > 0 && (
+                      <div
+                        className="omc-compile-progress-bar"
+                        aria-hidden
+                      >
+                        <div
+                          className="omc-compile-progress-bar-fill"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              (props.compileProgress.completedCount /
+                                props.compileProgress.total) *
+                                100,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                    <p className="omc-compile-progress-msg">
+                      {props.compileProgress.status === 'running' &&
+                      props.compileProgress.stepText
+                        ? `第 ${(props.compileProgress.index ?? 0) + 1} 步：${props.compileProgress.stepText}`
+                        : props.compileProgress.message}
+                    </p>
+                  </div>
+                )}
+              <InstructionFormattedList
+                instructions={props.instructions}
+                selectedTitle={selectedTitle}
+                loading={busy}
+                activeInstructionId={props.activeInstructionId}
+                onRunInstruction={props.onRunInstruction}
+                onUpdateInstruction={props.onUpdateInstruction}
+                onInsertInstruction={props.onInsertInstruction}
+                onRemoveInstruction={props.onRemoveInstruction}
+                onReviewEvidence={props.onReviewEvidence}
+                emptyHint={
+                  props.compileProgress?.status === 'running' &&
+                  props.compileProgress.caseId === props.selectedId
+                    ? '编译进行中，完成后的步骤会逐条出现在这里…'
+                    : props.selectedId
+                      ? '尚未编译 — 点用例右侧「编译」，或手动添加 Instruction'
+                      : '选择用例后查看编译结果'
+                }
+              />
+            </section>
+          )}
         </>
       )}
     </section>
