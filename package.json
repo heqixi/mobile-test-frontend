@@ -6,11 +6,11 @@
   "scripts": {
     "dev": "rsbuild dev",
     "build": "rsbuild build",
-    "preview": "rsbuild preview",
-    "link:midscene": "bash scripts/link-local-midscene.sh"
+    "preview": "rsbuild preview"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
+    "@midscene/core": "file:../mobile-test-backend/vendor/midscene/core",
     "@midscene/playground": "file:../mobile-test-backend/vendor/midscene/playground",
     "@midscene/shared": "file:../mobile-test-backend/vendor/midscene/shared",
     "@midscene/visualizer": "file:../mobile-test-backend/vendor/midscene/visualizer",
