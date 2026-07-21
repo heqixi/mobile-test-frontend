@@ -13,6 +13,12 @@ const playgroundBrowser = path.resolve(
   __dirname,
   'node_modules/@midscene/playground/dist/es/index.browser.mjs',
 );
+const midsceneWebStatic = path.resolve(
+  __dirname,
+  'node_modules/@midscene/web/dist/es/static/index.mjs',
+);
+const reactPath = path.resolve(__dirname, 'node_modules/react');
+const reactDomPath = path.resolve(__dirname, 'node_modules/react-dom');
 
 /**
  * 对接 mobile-test-backend：
@@ -45,6 +51,11 @@ export default defineConfig({
   resolve: {
     alias: {
       '@midscene/playground$': playgroundBrowser,
+      // 本地 visualizer 依赖 @midscene/web/static；仓库无 packages/web，用前端 node_modules 回退
+      '@midscene/web/static': midsceneWebStatic,
+      // 避免本地 midscene 的 React 与前端 React 双实例
+      react: reactPath,
+      'react-dom': reactDomPath,
       async_hooks: sharedAsyncHooks,
       'node:async_hooks': sharedAsyncHooks,
     },

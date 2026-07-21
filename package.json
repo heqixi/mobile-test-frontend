@@ -6,12 +6,13 @@
   "scripts": {
     "dev": "rsbuild dev",
     "build": "rsbuild build",
-    "preview": "rsbuild preview"
+    "preview": "rsbuild preview",
+    "link:midscene": "bash scripts/link-local-midscene.sh"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
-    "@midscene/playground": "^1.10.0",
-    "@midscene/visualizer": "^1.10.0",
+    "@midscene/playground": "file:../../midscene/packages/playground",
+    "@midscene/visualizer": "file:../../midscene/packages/visualizer",
     "@yume-chan/scrcpy": "^2.3.0",
     "@yume-chan/scrcpy-decoder-webcodecs": "^2.5.3",
     "antd": "^5.29.3",
