@@ -5,20 +5,39 @@ import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
 import { pluginReact } from '@rsbuild/plugin-react';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendNodeModules = path.resolve(__dirname, 'node_modules');
+
 const sharedAsyncHooks = path.resolve(
-  __dirname,
-  'node_modules/@midscene/shared/dist/es/polyfills/async-hooks.mjs',
+  frontendNodeModules,
+  '@midscene/shared/dist/es/polyfills/async-hooks.mjs',
 );
 const playgroundBrowser = path.resolve(
-  __dirname,
-  'node_modules/@midscene/playground/dist/es/index.browser.mjs',
+  frontendNodeModules,
+  '@midscene/playground/dist/es/index.browser.mjs',
 );
 const midsceneWebStatic = path.resolve(
-  __dirname,
-  'node_modules/@midscene/web/dist/es/static/index.mjs',
+  frontendNodeModules,
+  '@midscene/web/dist/es/static/index.mjs',
 );
-const reactPath = path.resolve(__dirname, 'node_modules/react');
-const reactDomPath = path.resolve(__dirname, 'node_modules/react-dom');
+
+/** Vendor Midscene lives outside this package; force shared deps onto FE node_modules. */
+const vendorSharedAliases: Record<string, string> = {
+  react: path.resolve(frontendNodeModules, 'react'),
+  'react-dom': path.resolve(frontendNodeModules, 'react-dom'),
+  'react/jsx-runtime': path.resolve(
+    frontendNodeModules,
+    'react/jsx-runtime.js',
+  ),
+  'react/jsx-dev-runtime': path.resolve(
+    frontendNodeModules,
+    'react/jsx-dev-runtime.js',
+  ),
+  antd: path.resolve(frontendNodeModules, 'antd'),
+  '@ant-design/icons': path.resolve(frontendNodeModules, '@ant-design/icons'),
+  dayjs: path.resolve(frontendNodeModules, 'dayjs'),
+  zustand: path.resolve(frontendNodeModules, 'zustand'),
+  buffer: path.resolve(frontendNodeModules, 'buffer'),
+};
 
 /**
  * 对接 mobile-test-backend：
@@ -51,11 +70,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@midscene/playground$': playgroundBrowser,
-      // 本地 visualizer 依赖 @midscene/web/static；仓库无 packages/web，用前端 node_modules 回退
       '@midscene/web/static': midsceneWebStatic,
-      // 避免本地 midscene 的 React 与前端 React 双实例
-      react: reactPath,
-      'react-dom': reactDomPath,
+      ...vendorSharedAliases,
       async_hooks: sharedAsyncHooks,
       'node:async_hooks': sharedAsyncHooks,
     },
@@ -68,12 +84,33 @@ export default defineConfig({
     open: true,
   },
   tools: {
-    rspack: {
-      ignoreWarnings: [
+    rspack: (config) => {
+      config.resolve ??= {};
+      const prevModules = config.resolve.modules;
+      config.resolve.modules = [
+        frontendNodeModules,
+        ...(Array.isArray(prevModules) ? prevModules : ['node_modules']),
+      ];
+      const prevAlias = config.resolve.alias;
+      const aliasRecord: Record<string, string | false | string[]> = {
+        ...(prevAlias && !Array.isArray(prevAlias)
+          ? (prevAlias as Record<string, string | false | string[]>)
+          : {}),
+        ...vendorSharedAliases,
+        '@midscene/playground$': playgroundBrowser,
+        '@midscene/web/static': midsceneWebStatic,
+        async_hooks: sharedAsyncHooks,
+        'node:async_hooks': sharedAsyncHooks,
+      };
+      config.resolve.alias = aliasRecord;
+      const prevIgnore = config.ignoreWarnings;
+      config.ignoreWarnings = [
+        ...(Array.isArray(prevIgnore) ? prevIgnore : []),
         /Critical dependency/,
         /Can't resolve ['"]sharp['"]/,
         /Failed to parse source map/,
-      ],
+      ];
+      return config;
     },
   },
   plugins: [pluginReact(), pluginNodePolyfill()],

@@ -11,8 +11,10 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
-    "@midscene/playground": "file:../../midscene/packages/playground",
-    "@midscene/visualizer": "file:../../midscene/packages/visualizer",
+    "@midscene/playground": "file:../mobile-test-backend/vendor/midscene/playground",
+    "@midscene/shared": "file:../mobile-test-backend/vendor/midscene/shared",
+    "@midscene/visualizer": "file:../mobile-test-backend/vendor/midscene/visualizer",
+    "@midscene/web": "file:../mobile-test-backend/vendor/midscene/web",
     "@yume-chan/scrcpy": "^2.3.0",
     "@yume-chan/scrcpy-decoder-webcodecs": "^2.5.3",
     "antd": "^5.29.3",
