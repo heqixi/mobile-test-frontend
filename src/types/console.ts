@@ -246,6 +246,90 @@ export interface ConnectedCompiledBundleDto {
   sourceTag?: string;
 }
 
+/** Midscene TestStatus */
+export type MidsceneTestStatus =
+  | 'passed'
+  | 'failed'
+  | 'timedOut'
+  | 'skipped'
+  | 'interrupted';
+
+export interface LibraryInstructionRunSummaryDto {
+  instructionId: string;
+  label?: string;
+  satisfied: boolean;
+  status: string;
+  reason?: string;
+  durationMs?: number;
+  /** 步骤结束截图（data URL），写入 Midscene dump.recorder */
+  screenshotDataUrl?: string;
+}
+
+export interface LibraryCaseRunResultInputDto {
+  caseId: string;
+  title: string;
+  path?: string[];
+  priority?: string;
+  sourceFields?: Record<string, string>;
+  status: MidsceneTestStatus;
+  durationMs: number;
+  reason?: string;
+  instructionResults?: LibraryInstructionRunSummaryDto[];
+}
+
+export interface LibraryRunReportSummaryDto {
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  interrupted: number;
+  timedOut: number;
+}
+
+export interface LibraryRunReportSummaryItemDto {
+  reportId: string;
+  createdAt: string;
+  finishedAt?: string;
+  groupName: string;
+  groupDescription?: string;
+  summary: LibraryRunReportSummaryDto;
+  htmlPath?: string;
+  writtenBackAt?: string;
+}
+
+export interface LibraryCaseRunResultDto extends LibraryCaseRunResultInputDto {
+  dump?: unknown;
+  attributes?: {
+    playwright_test_id: string;
+    playwright_test_title: string;
+    playwright_test_description: string;
+    playwright_test_status: MidsceneTestStatus;
+    playwright_test_duration: number;
+  };
+}
+
+export interface LibraryRunReportDto {
+  reportId: string;
+  createdAt: string;
+  finishedAt?: string;
+  groupName: string;
+  groupDescription?: string;
+  sdkVersion: string;
+  deviceType?: string;
+  htmlPath?: string;
+  dumpPath?: string;
+  cases: LibraryCaseRunResultDto[];
+  summary: LibraryRunReportSummaryDto;
+  writtenBackAt?: string;
+}
+
+export interface LibraryRunReportWritebackResponseDto {
+  reportId: string;
+  updatedCaseIds: string[];
+  csvPath: string;
+  writtenBackAt: string;
+}
+
 /** 业务库 LLM 编译进度（NDJSON） */
 export type CompileProgressEventDto =
   | {
@@ -320,19 +404,24 @@ export interface AgentInstructionRunState {
   finishedAt?: string;
 }
 
-/** Agent Loop SSE 事件（与 backend AgentLoopEvent 对齐） */
+/** Agent Loop SSE 事件（与 backend AgentLoopEvent 对齐：plan ⇄ act） */
 export type AgentLoopEventType =
   | 'episode.started'
   | 'turn.user'
-  | 'turn.precondition'
-  | 'turn.act'
+  | 'turn.plan'
   | 'turn.playground_run'
   | 'turn.tool_result'
-  | 'turn.judge'
   | 'turn.visual_evidence'
   | 'episode.completed'
   | 'episode.failed'
   | 'episode.aborted';
+
+export type PlanStrategyDto =
+  | 'act'
+  | 'recovery'
+  | 'pass'
+  | 'fail'
+  | 'illegal';
 
 export interface AgentLoopEventDto {
   type: AgentLoopEventType | string;
@@ -342,33 +431,33 @@ export interface AgentLoopEventDto {
   instructionId: string;
   round?: number;
   expectationPreview?: string;
-  phase?: 'precondition' | 'act' | 'judge';
+  /** turn.user */
+  phase?: 'plan';
   text?: string;
-  next?: 'act' | 'judge';
+  /** turn.plan */
+  strategy?: PlanStrategyDto;
   command?: string;
   evidence?: string;
-  /** turn.playground_run：前端 UniversalPlayground 执行 id */
+  /** turn.playground_run */
   requestId?: string;
+  /** turn.tool_result */
   ok?: boolean;
   durationMs?: number;
   error?: string;
   resultPreview?: string;
+  /** episode.completed / failed / aborted */
   satisfied?: boolean;
   reason?: string;
-  continue?: boolean;
-  met?: boolean;
-  preconditionMet?: boolean;
+  /** turn.visual_evidence */
   evidenceId?: string;
   annotatedDataUrl?: string;
   screenshotDataUrl?: string;
-  /** 落盘绝对路径 */
   localPath?: string;
-  /** file:// URL */
   fileUrl?: string;
-  /** HTTP 可加载图（locate 失败时的 judge 截图） */
   imageHttpUrl?: string;
   regions?: VisualEvidenceRegionDto[];
-  judgeSatisfied?: boolean;
+  /** Plan pass 时为 true */
+  planPassed?: boolean;
   bindAsCandidate?: boolean;
   bindAsGolden?: boolean;
   raw?: unknown;
@@ -377,7 +466,7 @@ export interface AgentLoopEventDto {
 /** Playground / 编排对话气泡（含 Agent SSE） */
 export interface AgentChatMessage {
   id: string;
-  role: 'user' | 'system' | 'agent' | 'tool' | 'judge';
+  role: 'user' | 'system' | 'agent' | 'tool';
   text: string;
   at: string;
   eventType?: string;
