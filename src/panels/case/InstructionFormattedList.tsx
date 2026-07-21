@@ -1,6 +1,8 @@
 import {
+  DeleteOutlined,
   LoadingOutlined,
   PlayCircleOutlined,
+  PlusOutlined,
 } from '@ant-design/icons';
 import {
   useCallback,
@@ -15,6 +17,20 @@ import type {
   StoredVisualEvidenceDto,
 } from '../../types/console';
 
+/** 新建空白 Instruction（插入用） */
+export function createBlankInstruction(): InstructionDto {
+  const instructionId =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `instr-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  return {
+    instructionId,
+    expectation: '',
+    preconditions: '',
+    actions: [],
+    hints: [],
+  };
+}
 function Field({
   label,
   children,
@@ -172,6 +188,13 @@ type Props = {
   activeInstructionId?: string | null;
   onRunInstruction?: (instruction: InstructionDto) => void;
   onUpdateInstruction?: (index: number, next: InstructionDto) => void;
+  /** 在 index 处上方（before）或下方（after）插入空白 Instruction */
+  onInsertInstruction?: (
+    index: number,
+    position: 'before' | 'after',
+  ) => void;
+  /** 删除 index 处 Instruction */
+  onRemoveInstruction?: (index: number) => void;
   onReviewEvidence?: (
     index: number,
     status: 'approved' | 'rejected',
@@ -282,17 +305,32 @@ function EvidenceAnchor(props: {
 }
 
 /**
- * 格式化展示 Instruction 列表；双击字段进入编辑。
+ * 格式化展示 Instruction 列表；双击字段进入编辑；支持插入/删除条目。
  */
 export function InstructionFormattedList(props: Props) {
   const editable = Boolean(props.onUpdateInstruction);
+  const canMutateList =
+    Boolean(props.onInsertInstruction) || Boolean(props.onRemoveInstruction);
   const [editingKey, setEditingKey] = useState<string | null>(null);
 
   if (props.instructions.length === 0) {
     return (
-      <p className="omc-muted">
-        {props.emptyHint ?? '选择用例并编译后在此查看 Instruction'}
-      </p>
+      <div className="omc-instruction-formatted-empty">
+        <p className="omc-muted">
+          {props.emptyHint ?? '选择用例并编译后在此查看 Instruction'}
+        </p>
+        {props.onInsertInstruction && (
+          <button
+            type="button"
+            className="omc-btn"
+            disabled={props.loading}
+            onClick={() => props.onInsertInstruction?.(0, 'before')}
+          >
+            <PlusOutlined />
+            <span>添加 Instruction</span>
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -330,26 +368,72 @@ export function InstructionFormattedList(props: Props) {
                   {id?.slice(0, 8) ?? '—'}
                 </code>
               </div>
-              {props.onRunInstruction && (
-                <button
-                  type="button"
-                  className={`omc-btn omc-library-run-btn${
-                    isActive ? ' is-loading' : ''
-                  }`}
-                  disabled={props.loading || isActive}
-                  title={
-                    isActive ? '正在运行…' : '运行本条 Instruction'
-                  }
-                  onClick={() => void props.onRunInstruction?.(instruction)}
-                >
-                  {isActive ? (
-                    <LoadingOutlined spin />
-                  ) : (
-                    <PlayCircleOutlined />
-                  )}
-                  <span>{isActive ? '运行中' : '运行'}</span>
-                </button>
-              )}
+              <div className="omc-instruction-formatted-actions">
+                {canMutateList && (
+                  <>
+                    {props.onInsertInstruction && (
+                      <>
+                        <button
+                          type="button"
+                          className="omc-btn omc-instruction-list-btn"
+                          disabled={props.loading}
+                          title="在上方插入"
+                          onClick={() =>
+                            props.onInsertInstruction?.(index, 'before')
+                          }
+                        >
+                          <PlusOutlined />
+                          <span>上方插入</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="omc-btn omc-instruction-list-btn"
+                          disabled={props.loading}
+                          title="在下方插入"
+                          onClick={() =>
+                            props.onInsertInstruction?.(index, 'after')
+                          }
+                        >
+                          <PlusOutlined />
+                          <span>下方插入</span>
+                        </button>
+                      </>
+                    )}
+                    {props.onRemoveInstruction && (
+                      <button
+                        type="button"
+                        className="omc-btn omc-instruction-list-btn omc-instruction-list-btn-danger"
+                        disabled={props.loading}
+                        title="删除本条"
+                        onClick={() => props.onRemoveInstruction?.(index)}
+                      >
+                        <DeleteOutlined />
+                        <span>删除</span>
+                      </button>
+                    )}
+                  </>
+                )}
+                {props.onRunInstruction && (
+                  <button
+                    type="button"
+                    className={`omc-btn omc-library-run-btn${
+                      isActive ? ' is-loading' : ''
+                    }`}
+                    disabled={props.loading || isActive}
+                    title={
+                      isActive ? '正在运行…' : '运行本条 Instruction'
+                    }
+                    onClick={() => void props.onRunInstruction?.(instruction)}
+                  >
+                    {isActive ? (
+                      <LoadingOutlined spin />
+                    ) : (
+                      <PlayCircleOutlined />
+                    )}
+                    <span>{isActive ? '运行中' : '运行'}</span>
+                  </button>
+                )}
+              </div>
             </header>
             <div className="omc-compile-map">
               <Field label="preconditions">
