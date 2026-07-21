@@ -49,6 +49,7 @@ export function CaseVizPanel(props: Orchestrator) {
     insertLibraryInstruction,
     removeLibraryInstruction,
     saveLibraryCompiled,
+    libraryAutoSaving,
     reviewLibraryEvidence,
   } = props;
 
@@ -94,6 +95,7 @@ export function CaseVizPanel(props: Orchestrator) {
         onRemoveInstruction={removeLibraryInstruction}
         onReviewEvidence={reviewLibraryEvidence}
         onSaveInstructions={saveLibraryCompiled}
+        autoSaving={libraryAutoSaving}
         onStop={stopAgent}
       />
 

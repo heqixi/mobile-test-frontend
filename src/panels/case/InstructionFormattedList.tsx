@@ -305,7 +305,8 @@ function EvidenceAnchor(props: {
 }
 
 /**
- * 格式化展示 Instruction 列表；双击字段进入编辑；支持插入/删除条目。
+ * 格式化展示 Instruction 列表；双击字段进入编辑，退出编辑后自动保存；
+ * 插入/删除条目也会自动保存。
  */
 export function InstructionFormattedList(props: Props) {
   const editable = Boolean(props.onUpdateInstruction);

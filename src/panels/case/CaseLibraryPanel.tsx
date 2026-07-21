@@ -118,6 +118,8 @@ type Props = {
   ) => void;
   /** 将当前 Instruction 列表落盘到用例库 */
   onSaveInstructions?: () => void;
+  /** 字段退出编辑 / 增删后的自动保存中 */
+  autoSaving?: boolean;
   /** 终止 Agent Loop + Midscene */
   onStop?: () => void;
   onLoadInstructions?: () => void;
@@ -704,14 +706,19 @@ export function CaseLibraryPanel(props: Props) {
                       className="omc-btn"
                       disabled={
                         props.loading ||
-                        !props.selectedId ||
-                        props.instructions.length === 0
+                        props.autoSaving === true ||
+                        !props.selectedId
                       }
-                      title="保存当前编辑的 Instruction 到用例库"
+                      title="手动保存当前 Instruction 到用例库（双击编辑退出、增删会自动保存）"
                       onClick={() => void props.onSaveInstructions?.()}
                     >
-                      保存
+                      {props.autoSaving ? '保存中…' : '保存'}
                     </button>
+                  )}
+                  {props.autoSaving && (
+                    <span className="omc-muted omc-instruction-auto-save">
+                      自动保存中…
+                    </span>
                   )}
                 </div>
               </header>

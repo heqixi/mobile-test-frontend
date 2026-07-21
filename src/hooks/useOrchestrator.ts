@@ -303,6 +303,8 @@ export function useOrchestrator() {
   >([]);
   const libraryInstructionsRef = useRef<InstructionDto[]>([]);
   libraryInstructionsRef.current = libraryInstructions;
+  const librarySaveSeqRef = useRef(0);
+  const [libraryAutoSaving, setLibraryAutoSaving] = useState(false);
   const [libraryCompiledCount, setLibraryCompiledCount] = useState(0);
   const [compileProgress, setCompileProgress] =
     useState<CompileProgressState | null>(null);
@@ -812,143 +814,175 @@ export function useOrchestrator() {
     setLibraryDetail(detail);
   }, []);
 
+  const persistLibraryCompiled = useCallback(
+    async (
+      instructions: InstructionDto[],
+      opts?: { quiet?: boolean; sourceTag?: string },
+    ) => {
+      if (!librarySelectedId) return;
+      const caseId = librarySelectedId;
+      const quiet = opts?.quiet === true;
+      const seq = ++librarySaveSeqRef.current;
+      if (!quiet) setLoading(true);
+      else setLibraryAutoSaving(true);
+      setError(null);
+      try {
+        const bundle = await caseClient.connectorSyncCompiled(caseId, {
+          caseId,
+          instructions,
+          compiledAt: new Date().toISOString(),
+          sourceTag: opts?.sourceTag ?? (quiet ? 'panel-auto-save' : 'panel-edit'),
+        });
+        if (seq !== librarySaveSeqRef.current) return;
+        applyCompiledBundle(bundle);
+        libraryInstructionsRef.current = bundle.instructions.map((i) => ({
+          ...i,
+        }));
+        setLibraryOutline((prev) =>
+          prev
+            ? {
+                ...prev,
+                hasCompiled: true,
+                instructionCount: bundle.instructions.length,
+              }
+            : prev,
+        );
+        setLibraryDetail((prev) =>
+          prev ? { ...prev, hasCompiled: true } : prev,
+        );
+        if (!quiet) await refreshLibraryList();
+        else {
+          setLibraryList((prev) =>
+            prev.map((item) =>
+              item.caseId === caseId
+                ? { ...item, hasCompiled: true }
+                : item,
+            ),
+          );
+        }
+      } catch (err) {
+        if (seq !== librarySaveSeqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq !== librarySaveSeqRef.current) return;
+        if (!quiet) setLoading(false);
+        setLibraryAutoSaving(false);
+      }
+    },
+    [librarySelectedId, applyCompiledBundle, refreshLibraryList],
+  );
+
+  const commitLibraryInstructions = useCallback(
+    (next: InstructionDto[]) => {
+      libraryInstructionsRef.current = next;
+      setLibraryInstructions(next);
+      void persistLibraryCompiled(next, { quiet: true });
+    },
+    [persistLibraryCompiled],
+  );
+
   const updateLibraryInstruction = useCallback(
     (index: number, next: InstructionDto) => {
-      setLibraryInstructions((prev) => {
-        const copy = [...prev];
-        copy[index] = next;
-        return copy;
-      });
+      const copy = [...libraryInstructionsRef.current];
+      copy[index] = next;
+      commitLibraryInstructions(copy);
     },
-    [],
+    [commitLibraryInstructions],
   );
 
   const insertLibraryInstruction = useCallback(
     (index: number, position: 'before' | 'after') => {
-      setLibraryInstructions((prev) => {
-        const blank = createBlankInstruction();
-        const at =
-          position === 'before'
-            ? Math.max(0, index)
-            : Math.min(prev.length, index + 1);
-        const next = [...prev];
-        next.splice(at, 0, blank);
-        return next;
-      });
+      const prev = libraryInstructionsRef.current;
+      const blank = createBlankInstruction();
+      const at =
+        position === 'before'
+          ? Math.max(0, index)
+          : Math.min(prev.length, index + 1);
+      const next = [...prev];
+      next.splice(at, 0, blank);
+      commitLibraryInstructions(next);
     },
-    [],
+    [commitLibraryInstructions],
   );
 
-  const removeLibraryInstruction = useCallback((index: number) => {
-    setLibraryInstructions((prev) => {
-      if (index < 0 || index >= prev.length) return prev;
-      return prev.filter((_, i) => i !== index);
-    });
-  }, []);
+  const removeLibraryInstruction = useCallback(
+    (index: number) => {
+      const prev = libraryInstructionsRef.current;
+      if (index < 0 || index >= prev.length) return;
+      commitLibraryInstructions(prev.filter((_, i) => i !== index));
+    },
+    [commitLibraryInstructions],
+  );
 
   const reviewLibraryEvidence = useCallback(
     (index: number, status: 'approved' | 'rejected') => {
-      setLibraryInstructions((prev) => {
-        const copy = [...prev];
-        const inst = copy[index];
-        if (!inst) return prev;
-        const raw = inst.metadata?.expectationEvidence;
-        if (!raw || typeof raw !== 'object') return prev;
-        const binding = {
-          ...(raw as Record<string, unknown>),
-        } as {
-          expectationSnapshot?: string;
-          golden?: Record<string, unknown>;
-          candidate?: {
-            review?: { status?: string };
-            [k: string]: unknown;
-          };
-          history?: unknown[];
+      const prev = libraryInstructionsRef.current;
+      const copy = [...prev];
+      const inst = copy[index];
+      if (!inst) return;
+      const raw = inst.metadata?.expectationEvidence;
+      if (!raw || typeof raw !== 'object') return;
+      const binding = {
+        ...(raw as Record<string, unknown>),
+      } as {
+        expectationSnapshot?: string;
+        golden?: Record<string, unknown>;
+        candidate?: {
+          review?: { status?: string };
+          [k: string]: unknown;
         };
-        const candidate = binding.candidate;
-        if (!candidate) return prev;
-        const reviewed = {
-          ...candidate,
-          review: {
-            status,
-            reviewedAt: new Date().toISOString(),
-            reviewer: 'human',
+        history?: unknown[];
+      };
+      const candidate = binding.candidate;
+      if (!candidate) return;
+      const reviewed = {
+        ...candidate,
+        review: {
+          status,
+          reviewedAt: new Date().toISOString(),
+          reviewer: 'human',
+        },
+      };
+      if (status === 'approved') {
+        const history = [
+          ...(Array.isArray(binding.history) ? binding.history : []),
+          ...(binding.golden ? [binding.golden] : []),
+        ];
+        binding.golden = {
+          ...reviewed,
+          validation: {
+            status: 'true_positive',
+            validatedAt: new Date().toISOString(),
+            note: '人工核验通过，升为 Golden',
           },
         };
-        if (status === 'approved') {
-          const history = [
-            ...(Array.isArray(binding.history) ? binding.history : []),
-            ...(binding.golden ? [binding.golden] : []),
-          ];
-          binding.golden = {
-            ...reviewed,
-            validation: {
-              status: 'true_positive',
-              validatedAt: new Date().toISOString(),
-              note: '人工核验通过，升为 Golden',
-            },
-          };
-          binding.candidate = undefined;
-          binding.history = history;
-        } else {
-          binding.candidate = {
-            ...reviewed,
-            validation: {
-              status: 'false_positive',
-              validatedAt: new Date().toISOString(),
-              note: '人工驳回',
-            },
-          };
-        }
-        copy[index] = {
-          ...inst,
-          metadata: {
-            ...(inst.metadata ?? {}),
-            expectationEvidence: binding,
+        binding.candidate = undefined;
+        binding.history = history;
+      } else {
+        binding.candidate = {
+          ...reviewed,
+          validation: {
+            status: 'false_positive',
+            validatedAt: new Date().toISOString(),
+            note: '人工驳回',
           },
         };
-        return copy;
-      });
+      }
+      copy[index] = {
+        ...inst,
+        metadata: {
+          ...(inst.metadata ?? {}),
+          expectationEvidence: binding,
+        },
+      };
+      commitLibraryInstructions(copy);
     },
-    [],
+    [commitLibraryInstructions],
   );
 
   const saveLibraryCompiled = useCallback(async () => {
-    if (!librarySelectedId || libraryInstructions.length === 0) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const bundle = await caseClient.connectorSyncCompiled(librarySelectedId, {
-        caseId: librarySelectedId,
-        instructions: libraryInstructions,
-        compiledAt: new Date().toISOString(),
-        sourceTag: 'panel-edit',
-      });
-      applyCompiledBundle(bundle);
-      setLibraryOutline((prev) =>
-        prev
-          ? {
-              ...prev,
-              hasCompiled: true,
-              instructionCount: bundle.instructions.length,
-            }
-          : prev,
-      );
-      setLibraryDetail((prev) =>
-        prev ? { ...prev, hasCompiled: true } : prev,
-      );
-      await refreshLibraryList();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    librarySelectedId,
-    libraryInstructions,
-    applyCompiledBundle,
-    refreshLibraryList,
-  ]);
+    await persistLibraryCompiled(libraryInstructionsRef.current);
+  }, [persistLibraryCompiled]);
 
   const persistLibraryRule = useCallback(async () => {
     if (!librarySelectedId) return;
@@ -2143,6 +2177,7 @@ export function useOrchestrator() {
     removeLibraryInstruction,
     reviewLibraryEvidence,
     saveLibraryCompiled,
+    libraryAutoSaving,
     persistLibraryRule,
     loadLibraryInstructions,
     runSelectedInstruction,

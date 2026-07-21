@@ -103,6 +103,7 @@ export function AgentVizPanel(props: Orchestrator) {
         onRemoveInstruction={props.removeLibraryInstruction}
         onReviewEvidence={props.reviewLibraryEvidence}
         onSaveInstructions={props.saveLibraryCompiled}
+        autoSaving={props.libraryAutoSaving}
         onStop={stopAgent}
         onLoadInstructions={loadLibraryInstructions}
       />
