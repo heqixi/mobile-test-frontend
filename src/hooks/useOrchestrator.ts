@@ -13,6 +13,7 @@ import {
   promoteEvidenceAsCaseTail,
   promotePreviousEvidenceOnSuccessorSuccess,
 } from '../lib/evidence-chain';
+import { createBlankInstruction } from '../panels/case/InstructionFormattedList';
 import type { RightPanelView } from '../panels/shell';
 import type {
   AgentChatMessage,
@@ -33,6 +34,10 @@ import type {
   ConnectorStatusDto,
   InstructionDto,
   InstructionResultDto,
+  LibraryCaseRunResultInputDto,
+  LibraryRunReportDto,
+  LibraryRunReportSummaryItemDto,
+  MidsceneTestStatus,
   OrchestratorSession,
   RunMode,
   TestLoopStatus,
@@ -74,41 +79,26 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
         at: event.at,
         streamId: event.streamId,
         eventType: event.type,
-        text: `[${event.phase ?? 'user'}] ${text}`,
+        text: `[plan] ${text}`,
         collapsedByDefault: long(text),
       };
     }
-    case 'turn.act':
+    case 'turn.plan':
       return {
         id,
         role: 'agent',
         at: event.at,
         streamId: event.streamId,
         eventType: event.type,
+        verdict:
+          event.strategy === 'pass'
+            ? 'passed'
+            : event.strategy === 'fail' || event.strategy === 'illegal'
+              ? 'failed'
+              : undefined,
         text: [
-          event.next === 'judge'
-            ? 'Act → 直接 Judge'
-            : `Act 命令: ${event.command ?? '(空)'}`,
-          event.evidence ? `evidence: ${event.evidence}` : undefined,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        collapsedByDefault: long(event.evidence ?? ''),
-      };
-    case 'turn.precondition':
-      return {
-        id,
-        role: 'agent',
-        at: event.at,
-        streamId: event.streamId,
-        eventType: event.type,
-        verdict: event.met ? 'passed' : 'failed',
-        text: [
-          `Precondition: ${event.met ? 'met' : 'unmet'}`,
-          event.reason ? `reason: ${event.reason}` : undefined,
-          !event.met && event.command
-            ? `recovery: ${event.command}`
-            : undefined,
+          `Plan: ${event.strategy ?? '?'}`,
+          event.command ? `command: ${event.command}` : undefined,
           event.evidence ? `evidence: ${event.evidence}` : undefined,
         ]
           .filter(Boolean)
@@ -141,30 +131,6 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
           .filter(Boolean)
           .join('\n'),
       };
-    case 'turn.judge':
-      return {
-        id,
-        role: 'judge',
-        at: event.at,
-        streamId: event.streamId,
-        eventType: event.type,
-        verdict: event.satisfied ? 'passed' : 'failed',
-        text: [
-          `Judge: ${event.satisfied ? 'satisfied' : 'unsatisfied'}`,
-          event.preconditionMet === false
-            ? 'preconditionMet: false（初始条件可能已破坏）'
-            : event.preconditionMet === true
-              ? 'preconditionMet: true'
-              : undefined,
-          event.reason ? `reason: ${event.reason}` : undefined,
-          event.evidence ? `evidence: ${event.evidence}` : undefined,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        collapsedByDefault: long(
-          `${event.reason ?? ''}\n${event.evidence ?? ''}`,
-        ),
-      };
     case 'turn.visual_evidence':
       return {
         id,
@@ -177,9 +143,9 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
         text: [
           'Visual Evidence',
           event.bindAsGolden
-            ? 'Judge 成功截图已直接升为 Golden（末步，无需下游验证）'
+            ? 'Plan pass 截图已直接升为 Golden（末步，无需下游验证）'
             : event.bindAsCandidate
-              ? 'Judge 成功截图已绑定为 candidate（待下游 Instruction 验证后升 Golden）'
+              ? 'Plan pass 截图已绑定为 candidate（待下游 Instruction 验证后升 Golden）'
             : event.regions?.length
               ? event.regions
                   .map(
@@ -187,7 +153,7 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
                       `· ${r.label} (${r.locateOk ? 'ok' : 'miss'}): ${r.phrase}`,
                   )
                   .join('\n')
-              : '· Judge 截图（未绑定）',
+              : '· 截图（未绑定）',
           event.imageHttpUrl
             ? `HTTP: ${event.imageHttpUrl}`
             : event.fileUrl || event.localPath
@@ -279,9 +245,9 @@ export function useOrchestrator() {
   const [executorOk, setExecutorOk] = useState<boolean | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [playgroundOk, setPlaygroundOk] = useState<boolean | null>(null);
-  const [playgroundUrl, setPlaygroundUrl] = useState('http://127.0.0.1:4098');
+  const [playgroundUrl, setPlaygroundUrl] = useState('http://127.0.0.1:5800');
   const [scrcpyOk, setScrcpyOk] = useState<boolean | null>(null);
-  const [scrcpyUrl, setScrcpyUrl] = useState('http://127.0.0.1:4098/preview');
+  const [scrcpyUrl, setScrcpyUrl] = useState('http://127.0.0.1:5700');
   const [testLoopStatus, setTestLoopStatus] = useState<TestLoopStatus | null>(
     null,
   );
@@ -340,6 +306,15 @@ export function useOrchestrator() {
   const [libraryCompiledCount, setLibraryCompiledCount] = useState(0);
   const [compileProgress, setCompileProgress] =
     useState<CompileProgressState | null>(null);
+  const [libraryReports, setLibraryReports] = useState<
+    LibraryRunReportSummaryItemDto[]
+  >([]);
+  const [activeLibraryReport, setActiveLibraryReport] =
+    useState<LibraryRunReportDto | null>(null);
+  const [libraryReportWritingBack, setLibraryReportWritingBack] =
+    useState(false);
+  const [librarySequentialRunning, setLibrarySequentialRunning] =
+    useState(false);
 
   const [agentChatMessages, setAgentChatMessages] = useState<
     AgentChatMessage[]
@@ -433,6 +408,11 @@ export function useOrchestrator() {
     });
     void refreshVitest().catch(() => undefined);
     void refreshCases().catch(() => undefined);
+    // Executor / Scrcpy / Playground 可能晚于页面启动；离线时持续探测
+    const timer = setInterval(() => {
+      void refreshHealth().catch(() => undefined);
+    }, 5000);
+    return () => clearInterval(timer);
   }, [refreshCases, refreshHealth, refreshVitest]);
 
   /** 常驻订阅 Agent SSE；按 activeStreamId 过滤进对话流 */
@@ -569,6 +549,12 @@ export function useOrchestrator() {
     setLibraryList(list);
   }, [libraryQuery]);
 
+  const reorderLibraryCases = useCallback(async (caseIds: string[]) => {
+    const list = await caseClient.connectorReorderCases(caseIds);
+    setLibraryList(list);
+    return list;
+  }, []);
+
   const refreshLibraryStatus = useCallback(async () => {
     try {
       const st = await caseClient.connectorStatus();
@@ -589,6 +575,15 @@ export function useOrchestrator() {
     }
   }, [refreshLibraryList]);
 
+  const refreshLibraryReports = useCallback(async () => {
+    try {
+      const list = await caseClient.connectorListReports();
+      setLibraryReports(list);
+    } catch {
+      setLibraryReports([]);
+    }
+  }, []);
+
   const connectCaseLibrary = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -598,12 +593,13 @@ export function useOrchestrator() {
       });
       setLibraryStatus(st);
       await refreshLibraryList();
+      await refreshLibraryReports();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [libraryUrl, refreshLibraryList]);
+  }, [libraryUrl, refreshLibraryList, refreshLibraryReports]);
 
   const disconnectCaseLibrary = useCallback(async () => {
     setLoading(true);
@@ -617,6 +613,8 @@ export function useOrchestrator() {
       setLibraryCaseJson(null);
       setLibraryInstructions([]);
       setLibraryCompiledCount(0);
+      setLibraryReports([]);
+      setActiveLibraryReport(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -825,6 +823,29 @@ export function useOrchestrator() {
     [],
   );
 
+  const insertLibraryInstruction = useCallback(
+    (index: number, position: 'before' | 'after') => {
+      setLibraryInstructions((prev) => {
+        const blank = createBlankInstruction();
+        const at =
+          position === 'before'
+            ? Math.max(0, index)
+            : Math.min(prev.length, index + 1);
+        const next = [...prev];
+        next.splice(at, 0, blank);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const removeLibraryInstruction = useCallback((index: number) => {
+    setLibraryInstructions((prev) => {
+      if (index < 0 || index >= prev.length) return prev;
+      return prev.filter((_, i) => i !== index);
+    });
+  }, []);
+
   const reviewLibraryEvidence = useCallback(
     (index: number, status: 'approved' | 'rejected') => {
       setLibraryInstructions((prev) => {
@@ -1015,7 +1036,7 @@ export function useOrchestrator() {
           at: new Date().toISOString(),
           streamId,
           verdict: 'failed',
-          text: 'Agent SSE 未连接 — 对话流可能收不到 user/act/judge。请确认 agent:serve (:4100) 已启动，并刷新页面。',
+          text: 'Agent SSE 未连接 — 对话流可能收不到 plan/tool 事件。请确认 agent:serve (:4100) 已启动，并刷新页面。',
         });
       }
       setAgentChatMessages(bootMessages);
@@ -1212,31 +1233,64 @@ export function useOrchestrator() {
 
   /** 用例列表：运行整案 Instruction（未编译则先编译；已有本地编辑则优先用本地） */
   const runLibraryCase = useCallback(
-    async (caseId: string) => {
+    async (
+      caseId: string,
+    ): Promise<LibraryCaseRunResultInputDto | null> => {
       const generation = ++libraryRunGenerationRef.current;
+      const startedAt = Date.now();
       setLoading(true);
       setAgentLoading(true);
       setError(null);
       setAgentError(null);
       agentAbortRequestedRef.current = false;
+
+      const summary = libraryList.find((c) => c.caseId === caseId);
+      let detailSnapshot: ConnectedCaseDetailDto | null = null;
+      const instructionSummaries: LibraryCaseRunResultInputDto['instructionResults'] =
+        [];
+      let caseStatus: MidsceneTestStatus = 'passed';
+      let caseReason: string | undefined;
+
       try {
         if (librarySelectedId !== caseId) {
           await selectLibraryCase(caseId);
         }
-        if (libraryRunGenerationRef.current !== generation) return;
+        if (libraryRunGenerationRef.current !== generation) {
+          return null;
+        }
         setLoading(true);
+        detailSnapshot =
+          libraryDetail?.caseId === caseId
+            ? libraryDetail
+            : await caseClient.connectorCase(caseId).catch(() => null);
+
         const instructions =
           librarySelectedId === caseId && libraryInstructions.length > 0
             ? libraryInstructions
             : await ensureLibraryCompiled(caseId);
-        if (libraryRunGenerationRef.current !== generation) return;
+        if (libraryRunGenerationRef.current !== generation) {
+          return null;
+        }
         if (instructions.length === 0) {
           setError('编译结果为空，无法运行');
-          return;
+          caseStatus = 'failed';
+          caseReason = '编译结果为空';
+          return {
+            caseId,
+            title: summary?.title ?? caseId,
+            path: summary?.path ?? detailSnapshot?.path,
+            priority: summary?.priority ?? detailSnapshot?.priority,
+            sourceFields: detailSnapshot?.sourceFields,
+            status: caseStatus,
+            durationMs: Date.now() - startedAt,
+            reason: caseReason,
+            instructionResults: [],
+          };
         }
         const title =
-          libraryList.find((c) => c.caseId === caseId)?.title ??
+          summary?.title ??
           libraryOutline?.title ??
+          detailSnapshot?.title ??
           caseId;
         const entries: AgentInstructionEntry[] = instructions.map(
           (instruction, i) => ({
@@ -1249,13 +1303,53 @@ export function useOrchestrator() {
         setAgentChatFocus(true);
         let previousInstructionId: string | null = null;
         for (const entry of entries) {
-          if (libraryRunGenerationRef.current !== generation) break;
-          if (agentAbortRequestedRef.current) break;
+          if (libraryRunGenerationRef.current !== generation) {
+            caseStatus = 'interrupted';
+            caseReason = 'cancelled';
+            break;
+          }
+          if (agentAbortRequestedRef.current) {
+            caseStatus = 'interrupted';
+            caseReason = 'aborted';
+            break;
+          }
           setSelectedInstructionId(entry.instruction.instructionId);
+          const stepStarted = Date.now();
           const result = await runInstructionEntry(entry);
-          if (libraryRunGenerationRef.current !== generation) break;
-          if (agentAbortRequestedRef.current) break;
-          if (result && result.status === 'aborted') break;
+          const stepDuration = Date.now() - stepStarted;
+          let screenshotDataUrl =
+            result?.visualEvidence?.annotated?.dataUrl ||
+            result?.visualEvidence?.screenshot?.dataUrl;
+          if (!screenshotDataUrl) {
+            const shot = await executorClient
+              .getDeviceScreenshot()
+              .catch(() => null);
+            if (shot?.ok && shot.dataUrl) screenshotDataUrl = shot.dataUrl;
+          }
+          instructionSummaries!.push({
+            instructionId: entry.instruction.instructionId,
+            label: entry.label,
+            satisfied: Boolean(result?.satisfied),
+            status: result?.status ?? (result?.satisfied ? 'completed' : 'failed'),
+            reason: result?.reason,
+            durationMs: stepDuration,
+            screenshotDataUrl,
+          });
+          if (libraryRunGenerationRef.current !== generation) {
+            caseStatus = 'interrupted';
+            caseReason = 'cancelled';
+            break;
+          }
+          if (agentAbortRequestedRef.current) {
+            caseStatus = 'interrupted';
+            caseReason = 'aborted';
+            break;
+          }
+          if (result && result.status === 'aborted') {
+            caseStatus = 'interrupted';
+            caseReason = result.reason || 'aborted';
+            break;
+          }
 
           const currentId = entry.instruction.instructionId;
           if (previousInstructionId) {
@@ -1280,13 +1374,14 @@ export function useOrchestrator() {
           }
 
           if (result && !result.satisfied) {
+            caseStatus = 'failed';
+            caseReason = result.reason || 'unsatisfied';
             setAgentError(
               `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
             );
             break;
           }
           previousInstructionId = currentId;
-          // 末步成功：无需下游，直接升 Golden（SSE 也可能已 bindAsGolden）
           const list = libraryInstructionsRef.current;
           const isLast =
             list.length > 0 &&
@@ -1297,10 +1392,33 @@ export function useOrchestrator() {
             );
           }
         }
+
+        return {
+          caseId,
+          title,
+          path: summary?.path ?? detailSnapshot?.path,
+          priority: summary?.priority ?? detailSnapshot?.priority,
+          sourceFields: detailSnapshot?.sourceFields,
+          status: caseStatus,
+          durationMs: Date.now() - startedAt,
+          reason: caseReason,
+          instructionResults: instructionSummaries,
+        };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setError(message);
         setAgentError(message);
+        return {
+          caseId,
+          title: summary?.title ?? caseId,
+          path: summary?.path ?? detailSnapshot?.path,
+          priority: summary?.priority ?? detailSnapshot?.priority,
+          sourceFields: detailSnapshot?.sourceFields,
+          status: 'failed',
+          durationMs: Date.now() - startedAt,
+          reason: message,
+          instructionResults: instructionSummaries,
+        };
       } finally {
         if (libraryRunGenerationRef.current === generation) {
           setActiveInstructionId(null);
@@ -1313,6 +1431,7 @@ export function useOrchestrator() {
       librarySelectedId,
       libraryInstructions,
       libraryList,
+      libraryDetail,
       libraryOutline?.title,
       selectLibraryCase,
       ensureLibraryCompiled,
@@ -1320,6 +1439,117 @@ export function useOrchestrator() {
       runInstructionEntry,
     ],
   );
+
+  /** 依次运行用例（未传 / 空则跑全部） */
+  const runLibrarySequentially = useCallback(
+    async (caseIds?: string[]) => {
+      if (libraryList.length === 0) return;
+      const idSet =
+        caseIds && caseIds.length > 0 ? new Set(caseIds) : null;
+      const targets = idSet
+        ? libraryList.filter((c) => idSet.has(c.caseId))
+        : libraryList;
+      if (targets.length === 0) return;
+
+      setLibrarySequentialRunning(true);
+      setActiveLibraryReport(null);
+      setError(null);
+      setAgentError(null);
+      agentAbortRequestedRef.current = false;
+      const createdAt = new Date().toISOString();
+      const cases: LibraryCaseRunResultInputDto[] = [];
+      try {
+        for (const item of targets) {
+          if (agentAbortRequestedRef.current) break;
+          const result = await runLibraryCase(item.caseId);
+          if (result) cases.push(result);
+          if (agentAbortRequestedRef.current) break;
+          if (result?.status === 'interrupted') break;
+        }
+        if (cases.length === 0) return;
+        const report = await caseClient.connectorSaveReport({
+          groupName:
+            libraryStatus?.source?.displayName ?? 'Cowork CSV library run',
+          groupDescription: `依次运行 ${cases.length}/${targets.length} 条`,
+          deviceType: 'android',
+          cases,
+          createdAt,
+        });
+        setActiveLibraryReport(report);
+        await refreshLibraryReports();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLibrarySequentialRunning(false);
+      }
+    },
+    [
+      libraryList,
+      libraryStatus?.source?.displayName,
+      runLibraryCase,
+      refreshLibraryReports,
+    ],
+  );
+
+  /** 依次编译用例（未传 / 空则编译全部） */
+  const compileLibrarySequentially = useCallback(
+    async (caseIds?: string[]) => {
+      if (libraryList.length === 0) return;
+      const idSet =
+        caseIds && caseIds.length > 0 ? new Set(caseIds) : null;
+      const targets = idSet
+        ? libraryList.filter((c) => idSet.has(c.caseId))
+        : libraryList;
+      if (targets.length === 0) return;
+
+      setError(null);
+      for (const item of targets) {
+        if (agentAbortRequestedRef.current) break;
+        await compileLibraryCase(item.caseId);
+      }
+    },
+    [libraryList, compileLibraryCase],
+  );
+
+  const openLibraryReport = useCallback(async (reportId: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const report = await caseClient.connectorGetReport(reportId);
+      setActiveLibraryReport(report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const closeLibraryReport = useCallback(() => {
+    setActiveLibraryReport(null);
+  }, []);
+
+  const writebackLibraryReport = useCallback(async () => {
+    if (!activeLibraryReport) return;
+    setLibraryReportWritingBack(true);
+    setError(null);
+    try {
+      const res = await caseClient.connectorWritebackReport(
+        activeLibraryReport.reportId,
+      );
+      const refreshed = await caseClient.connectorGetReport(res.reportId);
+      setActiveLibraryReport(refreshed);
+      await refreshLibraryReports();
+      await refreshLibraryList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLibraryReportWritingBack(false);
+    }
+  }, [activeLibraryReport, refreshLibraryReports, refreshLibraryList]);
+
+  const libraryReportHtmlUrl = activeLibraryReport
+    ? `${(libraryUrl.trim() || LIBRARY_BASE).replace(/\/$/, '')}/api/library/reports/${encodeURIComponent(activeLibraryReport.reportId)}/html`
+    : null;
 
   /** Instructions 列表：跑当前一步；成功后若有下一步则只跑下一步做 Golden 验证 */
   const runLibraryInstruction = useCallback(
@@ -1891,12 +2121,26 @@ export function useOrchestrator() {
     connectCaseLibrary,
     disconnectCaseLibrary,
     refreshLibraryList,
+    reorderLibraryCases,
     selectLibraryCase,
     compileLibraryCase,
     runLibraryCase,
+    runLibrarySequentially,
+    compileLibrarySequentially,
+    libraryReports,
+    activeLibraryReport,
+    libraryReportHtmlUrl,
+    libraryReportWritingBack,
+    librarySequentialRunning,
+    refreshLibraryReports,
+    openLibraryReport,
+    closeLibraryReport,
+    writebackLibraryReport,
     runLibraryInstruction,
     updateLibraryCaseJson,
     updateLibraryInstruction,
+    insertLibraryInstruction,
+    removeLibraryInstruction,
     reviewLibraryEvidence,
     saveLibraryCompiled,
     persistLibraryRule,
