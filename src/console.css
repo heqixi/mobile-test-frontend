@@ -954,6 +954,290 @@
   margin: 0;
 }
 
+.omc-library-list-header-bar {
+  margin-bottom: 12px;
+}
+
+.omc-library-list-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.omc-library-check-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.omc-library-check-all input {
+  margin: 0;
+}
+
+.omc-library-reorder-hint {
+  font-size: 12px;
+}
+
+.omc-library-list.is-reordering {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.omc-library-case-row {
+  touch-action: none;
+}
+
+.omc-library-case-row.is-dragging {
+  opacity: 0.55;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  z-index: 2;
+  background: #eff6ff;
+  border-color: #93c5fd;
+  /* 关键命中，才能拖到其它行上方 */
+  pointer-events: none;
+}
+
+.omc-library-case-order {
+  flex-shrink: 0;
+  align-self: center;
+  min-width: 1.4em;
+  font-size: 11px;
+  color: #9ca3af;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.omc-library-list-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.omc-library-case-count {
+  font-size: 13px;
+  color: #4b5563;
+  white-space: nowrap;
+}
+
+.omc-library-run-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.omc-library-report-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.omc-library-report-select select {
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+}
+
+.omc-library-report-view {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 420px;
+}
+
+.omc-library-report-view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.omc-library-report-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.omc-library-report-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.omc-library-report-filters button {
+  border: 1px solid #d1d5db;
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.omc-library-report-filters button.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  font-weight: 600;
+}
+
+.omc-library-report-body {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) 1fr;
+  gap: 12px;
+  min-height: 360px;
+  max-height: 640px;
+}
+
+.omc-library-report-case-list {
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fafafa;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.omc-library-report-case-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.omc-library-report-case-item:hover {
+  background: #f3f4f6;
+}
+
+.omc-library-report-case-item.is-selected {
+  background: #fff;
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 1px #dbeafe;
+}
+
+.omc-library-report-case-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.omc-library-report-detail {
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  background: #fff;
+}
+
+.omc-library-report-detail-head h5 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.omc-library-report-reason,
+.omc-library-report-fail-step {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.omc-library-report-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.omc-library-report-shot {
+  margin: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f9fafb;
+}
+
+.omc-library-report-shot.is-failed {
+  border-color: #fca5a5;
+}
+
+.omc-library-report-shot figcaption {
+  padding: 8px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid #e5e7eb;
+  background: #fff;
+}
+
+.omc-library-report-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  object-fit: contain;
+  background: #111827;
+}
+
+@media (max-width: 900px) {
+  .omc-library-report-body {
+    grid-template-columns: 1fr;
+    max-height: none;
+  }
+}
+
+.omc-library-report-summary {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+
+.omc-library-report-table-wrap {
+  overflow: auto;
+  max-height: 480px;
+}
+
+.omc-library-report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.omc-library-report-table th,
+.omc-library-report-table td {
+  border-bottom: 1px solid #e5e7eb;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.omc-library-report-table th {
+  position: sticky;
+  top: 0;
+  background: #f9fafb;
+  font-weight: 600;
+  z-index: 1;
+}
+
 .omc-library-cases-split {
   display: grid;
   grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.3fr);
@@ -1021,6 +1305,33 @@
   margin-bottom: 10px;
   padding-bottom: 8px;
   border-bottom: 1px dashed #e5e7eb;
+}
+
+.omc-instruction-formatted-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.omc-instruction-list-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.omc-instruction-list-btn-danger {
+  color: #b91c1c;
+}
+
+.omc-instruction-formatted-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .omc-instruction-formatted-title {
@@ -1166,11 +1477,40 @@
   display: flex;
   align-items: stretch;
   gap: 8px;
+  touch-action: none;
+}
+
+.omc-library-case-check {
+  display: flex;
+  align-items: center;
+  padding: 0 2px 0 4px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.omc-library-case-check input {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.omc-library-case-row.checked {
+  background: #f0f9ff;
 }
 
 .omc-library-case-row .omc-step-select {
   flex: 1;
   min-width: 0;
+  cursor: grab;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 8px 4px;
+}
+
+.omc-library-list.is-reordering .omc-step-select {
+  cursor: grabbing;
 }
 
 .omc-library-compile-btn {
