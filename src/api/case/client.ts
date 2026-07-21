@@ -17,6 +17,10 @@ import type {
   ConnectedCompiledBundleDto,
   ConnectorStatusDto,
   InstructionResultDto,
+  LibraryCaseRunResultInputDto,
+  LibraryRunReportDto,
+  LibraryRunReportSummaryItemDto,
+  LibraryRunReportWritebackResponseDto,
   RunMode,
 } from '../../types/console.js';
 import {
@@ -209,6 +213,17 @@ export const caseClient = {
     return caseApi<ConnectedCaseSummaryDto[]>(`/api/connector/cases${suffix}`);
   },
 
+  /** 重排用例并回写业务源（CSV 行序） */
+  connectorReorderCases: async (caseIds: string[]) => {
+    return caseApi<ConnectedCaseSummaryDto[]>(
+      '/api/connector/cases/reorder',
+      {
+        method: 'POST',
+        body: JSON.stringify({ caseIds }),
+      },
+    );
+  },
+
   connectorOutline: async (caseId: string) => {
     return caseApi<ConnectedCaseOutlineDto>(
       `/api/connector/cases/${encodeURIComponent(caseId)}/outline`,
@@ -306,6 +321,40 @@ export const caseClient = {
     return caseApi<ConnectedCompiledBundleDto>(
       `/api/connector/cases/${encodeURIComponent(caseId)}/compiled`,
       { method: 'POST', body: JSON.stringify(bundle) },
+    );
+  },
+
+  connectorListReports: async () => {
+    return caseApi<LibraryRunReportSummaryItemDto[]>('/api/connector/reports');
+  },
+
+  connectorGetReport: async (reportId: string) => {
+    return caseApi<LibraryRunReportDto>(
+      `/api/connector/reports/${encodeURIComponent(reportId)}`,
+    );
+  },
+
+  connectorSaveReport: async (body: {
+    groupName?: string;
+    groupDescription?: string;
+    deviceType?: string;
+    cases: LibraryCaseRunResultInputDto[];
+    reportId?: string;
+    createdAt?: string;
+  }) => {
+    return caseApi<LibraryRunReportDto>('/api/connector/reports', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  connectorWritebackReport: async (
+    reportId: string,
+    body?: { caseIds?: string[] },
+  ) => {
+    return caseApi<LibraryRunReportWritebackResponseDto>(
+      `/api/connector/reports/${encodeURIComponent(reportId)}/writeback`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) },
     );
   },
 };
