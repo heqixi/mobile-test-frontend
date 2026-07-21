@@ -140,11 +140,9 @@ export const agentClient = {
     const types = [
       'episode.started',
       'turn.user',
-      'turn.precondition',
-      'turn.act',
+      'turn.plan',
       'turn.playground_run',
       'turn.tool_result',
-      'turn.judge',
       'turn.visual_evidence',
       'episode.completed',
       'episode.failed',
