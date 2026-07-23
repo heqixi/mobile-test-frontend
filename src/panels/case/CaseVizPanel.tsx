@@ -56,7 +56,6 @@ export function CaseVizPanel(props: Orchestrator) {
   return (
     <div className="omc-viz-body">
       <CaseLibraryPanel
-        variant="case"
         libraryUrl={libraryUrl}
         onLibraryUrlChange={setLibraryUrl}
         status={libraryStatus}

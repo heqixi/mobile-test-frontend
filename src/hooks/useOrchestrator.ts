@@ -45,19 +45,6 @@ import type {
 
 export type { RightPanelView };
 
-function toAgentEntries(
-  items: CompileCaseItemDto[],
-  sourceHint: string,
-): AgentInstructionEntry[] {
-  return items.map((item) => ({
-    instruction: item.instruction,
-    label: `#${item.step.order} ${item.step.intent.slice(0, 48)}${
-      item.step.intent.length > 48 ? '…' : ''
-    }`,
-    sourceHint,
-  }));
-}
-
 function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
   const id = `${event.type}-${event.at}-${Math.random().toString(36).slice(2, 7)}`;
   const long = (t: string) => t.length > 280;
@@ -265,19 +252,12 @@ export function useOrchestrator() {
     Array<{ stepId: string; phase: string; changed: boolean; fields: string[] }>
   >([]);
 
-  const [agentEntries, setAgentEntries] = useState<AgentInstructionEntry[]>(
-    [],
-  );
-  const [selectedInstructionId, setSelectedInstructionId] = useState<
-    string | null
-  >(null);
   const [agentRunStates, setAgentRunStates] = useState<
     Record<string, AgentInstructionRunState>
   >({});
   const [activeInstructionId, setActiveInstructionId] = useState<string | null>(
     null,
   );
-  const [connectorCaseId, setConnectorCaseId] = useState('');
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentLoading, setAgentLoading] = useState(false);
 
@@ -324,7 +304,6 @@ export function useOrchestrator() {
   const [agentSseOk, setAgentSseOk] = useState(false);
   const [sseEpoch, setSseEpoch] = useState(0);
   const agentSseOkRef = useRef(false);
-  const [agentChatFocus, setAgentChatFocus] = useState(false);
   const [playgroundExternalRun, setPlaygroundExternalRun] = useState<{
     id: string;
     command: string;
@@ -500,49 +479,13 @@ export function useOrchestrator() {
   }, [session, vitestState?.running, refreshTestLoopStatus, refreshVitest]);
 
   const applyImportedEntries = useCallback(
-    (entries: AgentInstructionEntry[]) => {
-      setAgentEntries(entries);
+    (_entries: AgentInstructionEntry[]) => {
       setAgentRunStates({});
       setActiveInstructionId(null);
       setAgentError(null);
-      setSelectedInstructionId(
-        entries[0]?.instruction.instructionId ?? null,
-      );
     },
     [],
   );
-
-  const importInstructionsFromCase = useCallback(async () => {
-    if (!connectorCaseId) return;
-    setAgentLoading(true);
-    setAgentError(null);
-    try {
-      const res = await caseClient.compileCase(connectorCaseId);
-      applyImportedEntries(
-        toAgentEntries(
-          res.items,
-          `imported from compile ${connectorCaseId}`,
-        ),
-      );
-    } catch (err) {
-      setAgentError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAgentLoading(false);
-    }
-  }, [connectorCaseId, applyImportedEntries]);
-
-  const importInstructionsFromCompiled = useCallback(() => {
-    if (compiledItems.length === 0) return;
-    const caseId = caseDefinition?.caseId ?? session?.caseId ?? 'panel';
-    applyImportedEntries(
-      toAgentEntries(compiledItems, `synced from case panel (${caseId})`),
-    );
-  }, [
-    compiledItems,
-    caseDefinition?.caseId,
-    session?.caseId,
-    applyImportedEntries,
-  ]);
 
   const refreshLibraryList = useCallback(async () => {
     const list = await caseClient.connectorList({
@@ -989,53 +932,9 @@ export function useOrchestrator() {
     await compileLibraryCase(librarySelectedId);
   }, [librarySelectedId, compileLibraryCase]);
 
-  const loadLibraryInstructions = useCallback(async () => {
-    if (!librarySelectedId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      let instructions = libraryInstructions;
-      if (instructions.length === 0) {
-        const compiled = await caseClient.connectorCompiled(librarySelectedId);
-        if ('empty' in compiled && compiled.empty) {
-          setError('该用例尚无已编译 Instruction，请先编译');
-          return;
-        }
-        instructions = (compiled as ConnectedCompiledBundleDto).instructions;
-      }
-      const title = libraryOutline?.title ?? librarySelectedId;
-      applyImportedEntries(
-        instructions.map((instruction, i) => ({
-          instruction,
-          label: `${title}${instructions.length > 1 ? ` #${i + 1}` : ''}`,
-          sourceHint: `library:${librarySelectedId}`,
-        })),
-      );
-      setAgentChatFocus(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    librarySelectedId,
-    libraryOutline?.title,
-    libraryInstructions,
-    applyImportedEntries,
-  ]);
-
   useEffect(() => {
     void refreshLibraryStatus();
   }, [refreshLibraryStatus]);
-
-  const clearAgentInstructions = useCallback(() => {
-    setAgentEntries([]);
-    setSelectedInstructionId(null);
-    setAgentRunStates({});
-    setActiveInstructionId(null);
-    setAgentError(null);
-    setLastInstructionResult(null);
-  }, []);
 
   const runInstructionEntry = useCallback(
     async (entry: AgentInstructionEntry) => {
@@ -1046,7 +945,6 @@ export function useOrchestrator() {
           : `stream-${Date.now()}`;
       activeStreamIdRef.current = streamId;
       agentAbortRequestedRef.current = false;
-      setAgentChatFocus(true);
 
       // SSE 断开时强制重建订阅，否则只有本地 system 气泡、收不到 turn.user
       if (!agentSseOkRef.current) {
@@ -1142,97 +1040,10 @@ export function useOrchestrator() {
     [],
   );
 
-  const runOneInstruction = useCallback(
-    async (instructionId: string) => {
-      const entry = agentEntries.find(
-        (e) => e.instruction.instructionId === instructionId,
-      );
-      if (!entry) return null;
-      return runInstructionEntry(entry);
-    },
-    [agentEntries, runInstructionEntry],
-  );
-
   const clearAgentChat = useCallback(() => {
     setAgentChatMessages([]);
     activeStreamIdRef.current = null;
   }, []);
-
-  const runSelectedInstruction = useCallback(async () => {
-    if (!selectedInstructionId) return;
-    setAgentLoading(true);
-    setAgentError(null);
-    agentAbortRequestedRef.current = false;
-    try {
-      await runOneInstruction(selectedInstructionId);
-    } catch (err) {
-      setAgentError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActiveInstructionId(null);
-      setAgentLoading(false);
-    }
-  }, [selectedInstructionId, runOneInstruction]);
-
-  const runAllInstructions = useCallback(async () => {
-    if (agentEntries.length === 0) return;
-    setAgentLoading(true);
-    setAgentError(null);
-    agentAbortRequestedRef.current = false;
-    try {
-      let previousInstructionId: string | null = null;
-      for (const entry of agentEntries) {
-        if (agentAbortRequestedRef.current) break;
-        setSelectedInstructionId(entry.instruction.instructionId);
-        const result = await runInstructionEntry(entry);
-        if (agentAbortRequestedRef.current) break;
-        if (result && result.status === 'aborted') break;
-
-        const currentId = entry.instruction.instructionId;
-        if (previousInstructionId) {
-          if (result?.satisfied) {
-            setLibraryInstructions((prev) =>
-              promotePreviousEvidenceOnSuccessorSuccess(
-                prev,
-                previousInstructionId!,
-                currentId,
-              ),
-            );
-          } else {
-            setLibraryInstructions((prev) =>
-              markPreviousEvidenceFalsePositive(
-                prev,
-                previousInstructionId!,
-                currentId,
-                result?.reason,
-              ),
-            );
-          }
-        }
-
-        if (result && !result.satisfied) {
-          setAgentError(
-            `停止于 ${entry.label}：${result.reason || 'unsatisfied'}`,
-          );
-          break;
-        }
-        previousInstructionId = currentId;
-        const list = libraryInstructionsRef.current;
-        const isLast =
-          list.length > 0 &&
-          list[list.length - 1]?.instructionId === currentId;
-        if (result?.satisfied && isLast) {
-          setLibraryInstructions((prev) =>
-            promoteEvidenceAsCaseTail(prev, currentId),
-          );
-        }
-      }
-    } catch (err) {
-      setAgentError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActiveInstructionId(null);
-      setAgentLoading(false);
-    }
-  }, [agentEntries, runInstructionEntry]);
 
   /** 确保用例已编译，返回 Instruction[]；并同步到当前面板状态 */
   const ensureLibraryCompiled = useCallback(
@@ -1334,7 +1145,6 @@ export function useOrchestrator() {
           }),
         );
         applyImportedEntries(entries);
-        setAgentChatFocus(true);
         let previousInstructionId: string | null = null;
         for (const entry of entries) {
           if (libraryRunGenerationRef.current !== generation) {
@@ -1347,7 +1157,6 @@ export function useOrchestrator() {
             caseReason = 'aborted';
             break;
           }
-          setSelectedInstructionId(entry.instruction.instructionId);
           const stepStarted = Date.now();
           const result = await runInstructionEntry(entry);
           const stepDuration = Date.now() - stepStarted;
@@ -1620,8 +1429,6 @@ export function useOrchestrator() {
             : 'library:single',
         };
         applyImportedEntries([entry]);
-        setSelectedInstructionId(instruction.instructionId);
-        setAgentChatFocus(true);
         if (libraryRunGenerationRef.current !== generation) return;
 
         const result = await runInstructionEntry(entry);
@@ -1674,7 +1481,6 @@ export function useOrchestrator() {
             : 'library:validate-next',
         };
         applyImportedEntries([entry, nextEntry]);
-        setSelectedInstructionId(next.instructionId);
         setAgentChatMessages((prev) => [
           ...prev,
           {
@@ -1844,7 +1650,6 @@ export function useOrchestrator() {
         setSteps(detail.case.steps);
         setPrompt('');
         setTestLoopStatus(null);
-        setConnectorCaseId(caseId);
         setRightPanelView('case');
         await Promise.all([
           refreshArtifacts(caseId),
@@ -2127,18 +1932,9 @@ export function useOrchestrator() {
     refreshCases,
     refreshHealth,
     refreshTestLoopStatus,
-    agentEntries,
-    selectedInstructionId,
-    setSelectedInstructionId,
-    agentRunStates,
     activeInstructionId,
-    connectorCaseId,
-    setConnectorCaseId,
     agentError,
     agentLoading,
-    importInstructionsFromCase,
-    importInstructionsFromCompiled,
-    clearAgentInstructions,
     libraryStatus,
     libraryUrl,
     setLibraryUrl,
@@ -2179,14 +1975,9 @@ export function useOrchestrator() {
     saveLibraryCompiled,
     libraryAutoSaving,
     persistLibraryRule,
-    loadLibraryInstructions,
-    runSelectedInstruction,
-    runAllInstructions,
     stopAgent,
     agentChatMessages,
     agentSseOk,
-    agentChatFocus,
-    setAgentChatFocus,
     clearAgentChat,
     playgroundExternalRun,
     clearPlaygroundExternalRun: () => setPlaygroundExternalRun(null),

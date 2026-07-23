@@ -18,9 +18,7 @@ type Props = {
   onStop?: () => void;
 };
 
-/**
- * Agent 连接与运行状态（与 AgentVizPanel AgentStatusSection 同源逻辑）。
- */
+/** Agent 连接与运行状态（用例面板 Instructions 标题旁）。 */
 export function AgentStatusBar(props: Props) {
   const {
     agentOk,

@@ -17,7 +17,7 @@ import type {
   LibraryRunReportDto,
   LibraryRunReportSummaryItemDto,
 } from '../../types/console';
-import { AgentStatusBar } from '../agent/AgentStatusBar';
+import { AgentStatusBar } from './AgentStatusBar';
 import { InstructionFormattedList } from './InstructionFormattedList';
 import { LibraryRunReportView } from './LibraryRunReportView';
 
@@ -53,8 +53,6 @@ function reorderCaseIds(
 }
 
 type Props = {
-  /** case：浏览/编译；agent：加载 Instruction 到队列 */
-  variant: 'case' | 'agent';
   libraryUrl: string;
   onLibraryUrlChange: (url: string) => void;
   status: ConnectorStatusDto | null;
@@ -122,7 +120,6 @@ type Props = {
   autoSaving?: boolean;
   /** 终止 Agent Loop + Midscene */
   onStop?: () => void;
-  onLoadInstructions?: () => void;
 };
 
 /**
@@ -130,7 +127,6 @@ type Props = {
  */
 export function CaseLibraryPanel(props: Props) {
   const connected = props.status?.connected === true;
-  const isAgent = props.variant === 'agent';
   const selectedTitle =
     props.outline?.title ?? props.detail?.title ?? props.selectedId;
   const reports = props.libraryReports ?? [];
@@ -686,20 +682,6 @@ export function CaseLibraryPanel(props: Props) {
                     loading={props.agentLoading}
                     onStop={props.onStop}
                   />
-                  {isAgent && props.onLoadInstructions && (
-                    <button
-                      type="button"
-                      className="omc-btn primary"
-                      disabled={
-                        busy ||
-                        !props.selectedId ||
-                        props.instructions.length === 0
-                      }
-                      onClick={() => void props.onLoadInstructions?.()}
-                    >
-                      加载到队列
-                    </button>
-                  )}
                   {props.onSaveInstructions && (
                     <button
                       type="button"
