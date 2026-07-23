@@ -257,6 +257,12 @@ export type MidsceneTestStatus =
 export interface LibraryInstructionRunSummaryDto {
   instructionId: string;
   label?: string;
+  /** Instruction.actions 原文 */
+  action?: string;
+  /** Instruction.expectation 原文 */
+  expectation?: string;
+  /** 实际发给 Executor / Midscene 的自然语言命令 */
+  executorCommands?: string[];
   satisfied: boolean;
   status: string;
   reason?: string;
@@ -318,6 +324,7 @@ export interface LibraryRunReportDto {
   deviceType?: string;
   htmlPath?: string;
   dumpPath?: string;
+  artifactsPath?: string;
   cases: LibraryCaseRunResultDto[];
   summary: LibraryRunReportSummaryDto;
   writtenBackAt?: string;
@@ -328,6 +335,56 @@ export interface LibraryRunReportWritebackResponseDto {
   updatedCaseIds: string[];
   csvPath: string;
   writtenBackAt: string;
+}
+
+/** 用例库 Run Session */
+export type LibraryRunSessionStatusDto =
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'terminated';
+
+export type LibraryRunSessionCaseStatusDto =
+  | 'pending'
+  | 'running'
+  | 'passed'
+  | 'failed'
+  | 'interrupted';
+
+export interface LibraryRunSessionCaseItemDto {
+  caseId: string;
+  title: string;
+  status: LibraryRunSessionCaseStatusDto;
+  result?: LibraryCaseRunResultDto;
+}
+
+export interface LibraryRunSessionDto {
+  sessionId: string;
+  status: LibraryRunSessionStatusDto;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  groupName: string;
+  groupDescription?: string;
+  caseIds: string[];
+  cases: LibraryRunSessionCaseItemDto[];
+  cursorCaseId?: string;
+  reportId?: string;
+  artifactsPath?: string;
+}
+
+export interface LibraryRunSessionSummaryItemDto {
+  sessionId: string;
+  status: LibraryRunSessionStatusDto;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  groupName: string;
+  caseCount: number;
+  completedCount: number;
+  summary: LibraryRunReportSummaryDto;
+  reportId?: string;
+  artifactsPath?: string;
 }
 
 /** 业务库 LLM 编译进度（NDJSON） */
@@ -437,6 +494,8 @@ export interface AgentLoopEventDto {
   /** turn.plan */
   strategy?: PlanStrategyDto;
   command?: string;
+  actionKind?: string;
+  maxActions?: number;
   evidence?: string;
   /** turn.playground_run */
   requestId?: string;
