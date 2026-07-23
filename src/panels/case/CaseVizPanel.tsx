@@ -33,12 +33,21 @@ export function CaseVizPanel(props: Orchestrator) {
     compileLibraryCase,
     runLibraryCase,
     runLibrarySequentially,
+    pauseLibraryRunSession,
+    resumeLibraryRunSession,
+    terminateLibraryRunSession,
+    resetSessionCaseToPending,
+    selectLibraryRunSession,
+    refreshRunSessions,
     compileLibrarySequentially,
     libraryReports,
     activeLibraryReport,
     libraryReportHtmlUrl,
+    libraryReportArtifactsPath,
     libraryReportWritingBack,
     librarySequentialRunning,
+    activeRunSession,
+    libraryRunSessions,
     refreshLibraryReports,
     openLibraryReport,
     closeLibraryReport,
@@ -53,12 +62,26 @@ export function CaseVizPanel(props: Orchestrator) {
     reviewLibraryEvidence,
   } = props;
 
+
   return (
     <div className="omc-viz-body">
       <CaseLibraryPanel
         libraryUrl={libraryUrl}
         onLibraryUrlChange={setLibraryUrl}
         status={libraryStatus}
+        goalSpaceUrl={props.goalSpaceUrl}
+        onGoalSpaceUrlChange={props.setGoalSpaceUrl}
+        goalSpaceConnected={props.goalSpaceConnected}
+        goalSpaceBusy={props.goalSpaceBusy}
+        goalSpaceError={props.goalSpaceError}
+        goalSpaceSpaces={props.goalSpaceSpaces}
+        selectedGoalSpaceIds={props.selectedGoalSpaceIds}
+        activeGoalSpaceId={props.activeGoalSpaceId}
+        onConnectGoalSpace={props.connectGoalSpace}
+        onDisconnectGoalSpace={props.disconnectGoalSpace}
+        onRefreshGoalSpaces={() => void props.refreshGoalSpaceSpaces()}
+        onToggleGoalSpaceId={props.toggleGoalSpaceId}
+        onSetActiveGoalSpaceId={props.setActiveGoalSpaceId}
         list={libraryList}
         selectedId={librarySelectedId}
         outline={libraryOutline}
@@ -73,16 +96,27 @@ export function CaseVizPanel(props: Orchestrator) {
         libraryReports={libraryReports}
         activeLibraryReport={activeLibraryReport}
         libraryReportHtmlUrl={libraryReportHtmlUrl}
+        libraryReportArtifactsPath={libraryReportArtifactsPath}
         libraryReportWritingBack={libraryReportWritingBack}
         librarySequentialRunning={librarySequentialRunning}
+        activeRunSession={activeRunSession}
+        libraryRunSessions={libraryRunSessions}
         onConnect={connectCaseLibrary}
         onDisconnect={disconnectCaseLibrary}
         onRefresh={refreshLibraryList}
-        onReorderCases={reorderLibraryCases}
+        onReorderCases={(caseIds) => {
+          void reorderLibraryCases(caseIds);
+        }}
         onSelect={selectLibraryCase}
         onCompileCase={compileLibraryCase}
-        onRunCase={runLibraryCase}
+        onRunCase={(caseId) => void runLibrarySequentially([caseId])}
         onRunLibrarySequentially={runLibrarySequentially}
+        onPauseLibraryRunSession={pauseLibraryRunSession}
+        onResumeLibraryRunSession={resumeLibraryRunSession}
+        onTerminateLibraryRunSession={terminateLibraryRunSession}
+        onResetSessionCaseToPending={resetSessionCaseToPending}
+        onSelectLibraryRunSession={selectLibraryRunSession}
+        onRefreshRunSessions={refreshRunSessions}
         onCompileLibrarySequentially={compileLibrarySequentially}
         onOpenLibraryReport={openLibraryReport}
         onCloseLibraryReport={closeLibraryReport}
