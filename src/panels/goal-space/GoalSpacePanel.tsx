@@ -1,0 +1,892 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createGoalSpaceClient,
+  type GoalSpaceGraphDto,
+  type GoalSpaceSessionDto,
+  type GoalSpaceVersionMetaDto,
+  type KeyframeNoteDto,
+} from '../../api/goal-space/client';
+import { executorClient } from '../../api/executor/client';
+import { KeyframeAnnotateDrawer } from './KeyframeAnnotateDrawer';
+import { KeyframeGraphView } from './KeyframeGraphView';
+import { LiveMatchStatusBar } from './LiveMatchStatusBar';
+import { useGraphProjection } from './useGraphProjection';
+import {
+  useGuidedCapture,
+  type GuidedCaptureApi,
+} from './useGuidedCapture';
+import { useLiveKeyframeMatch } from './useLiveKeyframeMatch';
+
+type ViewMode = 'draft' | 'version';
+
+type Props = {
+  onGuidedApiChange?: (api: GuidedCaptureApi | null) => void;
+};
+
+export function GoalSpacePanel({ onGuidedApiChange }: Props) {
+  const client = useMemo(() => createGoalSpaceClient(), []);
+  const [spaceId, setSpaceId] = useState('cowork-android');
+  const [viewMode, setViewMode] = useState<ViewMode>('draft');
+  const [versions, setVersions] = useState<GoalSpaceVersionMetaDto[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
+  const [versionGraph, setVersionGraph] = useState<GoalSpaceGraphDto | null>(
+    null,
+  );
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<GoalSpaceSessionDto | null>(null);
+  const [screenName, setScreenName] = useState('');
+  const [caption, setCaption] = useState('');
+  const [action, setAction] = useState('');
+  const [fromId, setFromId] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [annotateDraft, setAnnotateDraft] = useState<{
+    screenName: string;
+    tags: string[];
+  } | null>(null);
+  const [annotateSaving, setAnnotateSaving] = useState(false);
+  const [annotateDeleting, setAnnotateDeleting] = useState(false);
+  const [annotateLabeling, setAnnotateLabeling] = useState(false);
+  const [annotateError, setAnnotateError] = useState<string | null>(null);
+  const [annotateSaveHint, setAnnotateSaveHint] = useState<string | null>(null);
+  const [liveEnabled, setLiveEnabled] = useState(true);
+  const [focusGeneration, setFocusGeneration] = useState(0);
+  const lastFocusId = useRef<string | null>(null);
+  const keyframeSavedSnap = useRef('');
+  const edgeSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>(
+    {},
+  );
+  const noteSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>(
+    {},
+  );
+
+  const refreshSession = useCallback(
+    async (id: string, opts?: { syncFromFromCursor?: boolean }) => {
+      const s = await client.getSession(id);
+      setSession(s);
+      if (opts?.syncFromFromCursor !== false && s.cursorKeyframeId) {
+        setFromId(s.cursorKeyframeId);
+      }
+      return s;
+    },
+    [client],
+  );
+
+  const refreshVersions = useCallback(
+    async (sid: string, preferVersion?: string) => {
+      setVersionsLoading(true);
+      try {
+        const list = await client.listVersions(sid.trim());
+        const sorted = [...list].sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt),
+        );
+        setVersions(sorted);
+        setSelectedVersion((prev) => {
+          if (preferVersion && sorted.some((v) => v.ref.version === preferVersion)) {
+            return preferVersion;
+          }
+          if (prev && sorted.some((v) => v.ref.version === prev)) return prev;
+          return sorted[0]?.ref.version ?? null;
+        });
+        return sorted;
+      } catch (e) {
+        setVersions([]);
+        setSelectedVersion(null);
+        setVersionGraph(null);
+        throw e;
+      } finally {
+        setVersionsLoading(false);
+      }
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    const sid = spaceId.trim();
+    if (!sid) {
+      setVersions([]);
+      setSelectedVersion(null);
+      setVersionGraph(null);
+      return;
+    }
+    void refreshVersions(sid).catch((e) => {
+      setStatus(e instanceof Error ? e.message : String(e));
+    });
+  }, [spaceId, refreshVersions]);
+
+  useEffect(() => {
+    if (viewMode !== 'version' || !selectedVersion || !spaceId.trim()) {
+      if (viewMode !== 'version') setVersionGraph(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const g = await client.getGraph(spaceId.trim(), selectedVersion);
+        if (!cancelled) {
+          setVersionGraph(g);
+          setSelectedId(null);
+          setAnnotateDraft(null);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setVersionGraph(null);
+          setStatus(e instanceof Error ? e.message : String(e));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, selectedVersion, spaceId, client]);
+
+  const captureFrame = useCallback(async () => {
+    const shot = await executorClient.getDeviceScreenshot();
+    return shot?.dataUrl ?? null;
+  }, []);
+
+  const draftMode = viewMode === 'draft';
+
+  const live = useLiveKeyframeMatch({
+    client,
+    sessionId,
+    enabled:
+      draftMode &&
+      liveEnabled &&
+      Boolean(sessionId) &&
+      session?.status === 'open',
+    captureFrame,
+  });
+
+  useEffect(() => {
+    if (live.liveKeyframeId) setFromId(live.liveKeyframeId);
+  }, [live.liveKeyframeId]);
+
+  useEffect(() => {
+    const focus = draftMode
+      ? (live.liveKeyframeId ?? session?.cursorKeyframeId ?? selectedId)
+      : selectedId;
+    if (focus && focus !== lastFocusId.current) {
+      lastFocusId.current = focus;
+      setFocusGeneration((n) => n + 1);
+    }
+  }, [
+    draftMode,
+    live.liveKeyframeId,
+    session?.cursorKeyframeId,
+    selectedId,
+  ]);
+
+  const sessionOpen = session?.status === 'open';
+
+  const onSessionUpdated = useCallback((s: GoalSpaceSessionDto) => {
+    setSession(s);
+    if (s.cursorKeyframeId) setFromId(s.cursorKeyframeId);
+  }, []);
+
+  const guided = useGuidedCapture({
+    client,
+    sessionId,
+    sessionOpen: Boolean(sessionOpen),
+    liveKeyframeId: live.liveKeyframeId,
+    fallbackFromId:
+      fromId || session?.cursorKeyframeId || session?.keyframes[0]?.keyframeId || null,
+    enabled: draftMode && Boolean(sessionId) && Boolean(sessionOpen),
+    onSessionUpdated,
+  });
+
+  const onGuidedApiChangeRef = useRef(onGuidedApiChange);
+  onGuidedApiChangeRef.current = onGuidedApiChange;
+
+  // 只更新 API，卸载时才清空，避免 identity 变化时短暂 null 导致控机漏接
+  useEffect(() => {
+    onGuidedApiChangeRef.current?.(guided);
+  }, [guided]);
+
+  useEffect(() => {
+    return () => onGuidedApiChangeRef.current?.(null);
+  }, []);
+
+  useEffect(() => {
+    if (guided.lastResult) {
+      const d = guided.lastResult.decision;
+      const id = guided.lastResult.identity;
+      const idHint =
+        id?.status === 'done' && id.verdict
+          ? ` · identity=${id.verdict}`
+          : id?.status === 'failed'
+            ? ` · identity失败`
+            : '';
+      const msg =
+        d.kind === 'spawn_and_link'
+          ? `已新建关键帧并连边（${guided.lastResult.label?.screenName ?? '已标注'}）${idHint}`
+          : d.kind === 'link_only'
+            ? `已补转移边到已知关键帧${idHint}`
+            : d.kind === 'noop'
+              ? '已在已知后继，无需生长'
+              : d.kind === 'stay'
+                ? '仍在原屏，未生长'
+                : d.kind === 'needs_human'
+                  ? `需人工确认：${d.reason ?? ''}${idHint}`
+                  : '';
+      if (msg) setStatus(msg);
+    }
+  }, [guided.lastResult]);
+
+  useEffect(() => {
+    if (guided.error) setStatus(guided.error);
+  }, [guided.error]);
+
+  const activeGraph = draftMode ? session : versionGraph;
+
+  const resolveScreenshotUrl = useCallback(
+    (keyframeId: string, cacheKey?: string) => {
+      if (draftMode) {
+        if (!sessionId) return null;
+        return client.keyframeScreenshotUrl(sessionId, keyframeId, cacheKey);
+      }
+      if (!selectedVersion) return null;
+      return client.versionKeyframeScreenshotUrl(
+        spaceId.trim(),
+        selectedVersion,
+        keyframeId,
+        cacheKey,
+      );
+    },
+    [client, draftMode, sessionId, selectedVersion, spaceId],
+  );
+
+  const highlight = useMemo(
+    () => ({
+      liveId: draftMode ? live.liveKeyframeId : null,
+      cursorId: draftMode ? (session?.cursorKeyframeId ?? null) : null,
+      selectedId,
+      liveScore: draftMode ? live.liveScore : null,
+    }),
+    [
+      draftMode,
+      live.liveKeyframeId,
+      live.liveScore,
+      session?.cursorKeyframeId,
+      selectedId,
+    ],
+  );
+
+  const { nodes, edges, focusKeyframeId } = useGraphProjection(
+    activeGraph,
+    highlight,
+    resolveScreenshotUrl,
+  );
+
+  const liveScreenName = useMemo(() => {
+    if (!live.liveKeyframeId || !session) return null;
+    return (
+      session.keyframes.find((k) => k.keyframeId === live.liveKeyframeId)
+        ?.screenName ?? null
+    );
+  }, [live.liveKeyframeId, session]);
+
+  const selectedKeyframe = useMemo(() => {
+    if (!selectedId || !activeGraph) return null;
+    return (
+      activeGraph.keyframes.find((k) => k.keyframeId === selectedId) ?? null
+    );
+  }, [selectedId, activeGraph]);
+
+  const inbound = useMemo(() => {
+    if (!selectedId || !activeGraph) return [];
+    const nameOf = (id: string) =>
+      activeGraph.keyframes.find((k) => k.keyframeId === id)?.screenName ??
+      id.slice(0, 8);
+    return activeGraph.transitions
+      .filter((t) => t.toKeyframeId === selectedId)
+      .map((t) => ({
+        transitionId: t.transitionId,
+        fromId: t.fromKeyframeId,
+        action: t.action,
+        fromName: nameOf(t.fromKeyframeId),
+      }));
+  }, [selectedId, activeGraph]);
+
+  const outbound = useMemo(() => {
+    if (!selectedId || !activeGraph) return [];
+    const nameOf = (id: string) =>
+      activeGraph.keyframes.find((k) => k.keyframeId === id)?.screenName ??
+      id.slice(0, 8);
+    return activeGraph.transitions
+      .filter((t) => t.fromKeyframeId === selectedId)
+      .map((t) => ({
+        transitionId: t.transitionId,
+        toId: t.toKeyframeId,
+        action: t.action,
+        toName: nameOf(t.toKeyframeId),
+      }));
+  }, [selectedId, activeGraph]);
+
+  const openAnnotate = useCallback(
+    (keyframeId: string) => {
+      const kf = activeGraph?.keyframes.find((k) => k.keyframeId === keyframeId);
+      if (!kf) return;
+      const draft = {
+        screenName: kf.screenName,
+        tags: kf.tags ?? [],
+      };
+      setSelectedId(keyframeId);
+      setAnnotateDraft(draft);
+      keyframeSavedSnap.current = JSON.stringify({ keyframeId, ...draft });
+      setAnnotateError(null);
+      setAnnotateSaveHint(null);
+    },
+    [activeGraph],
+  );
+
+  useEffect(() => {
+    if (!sessionId || !selectedId || !annotateDraft || !sessionOpen) return;
+    const snap = JSON.stringify({ keyframeId: selectedId, ...annotateDraft });
+    if (snap === keyframeSavedSnap.current) return;
+    const timer = setTimeout(() => {
+      void (async () => {
+        setAnnotateSaving(true);
+        setAnnotateError(null);
+        try {
+          await client.updateKeyframe(sessionId, selectedId, {
+            screenName: annotateDraft.screenName,
+            tags: annotateDraft.tags,
+          });
+          keyframeSavedSnap.current = snap;
+          setSession((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              keyframes: prev.keyframes.map((k) =>
+                k.keyframeId === selectedId
+                  ? {
+                      ...k,
+                      screenName: annotateDraft.screenName,
+                      tags: annotateDraft.tags,
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : k,
+              ),
+            };
+          });
+          setAnnotateSaveHint('已自动保存');
+        } catch (e) {
+          setAnnotateError(e instanceof Error ? e.message : String(e));
+        } finally {
+          setAnnotateSaving(false);
+        }
+      })();
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [annotateDraft, selectedId, sessionId, sessionOpen, client]);
+
+  const patchNoteLocal = useCallback(
+    (noteId: string, patch: Partial<KeyframeNoteDto>) => {
+      if (!selectedId) return;
+      setSession((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          keyframes: prev.keyframes.map((k) =>
+            k.keyframeId !== selectedId
+              ? k
+              : {
+                  ...k,
+                  notes: (k.notes ?? []).map((n) =>
+                    n.noteId === noteId ? { ...n, ...patch } : n,
+                  ),
+                },
+          ),
+        };
+      });
+    },
+    [selectedId],
+  );
+
+  const onChangeNote = useCallback(
+    (noteId: string, patch: { kind?: string; body?: string; title?: string }) => {
+      patchNoteLocal(noteId, patch);
+      if (!sessionId || !selectedId || !sessionOpen) return;
+      const prev = noteSaveTimers.current[noteId];
+      if (prev) clearTimeout(prev);
+      noteSaveTimers.current[noteId] = setTimeout(() => {
+        void (async () => {
+          setAnnotateSaving(true);
+          try {
+            await client.updateNote(sessionId, selectedId, noteId, patch);
+            setAnnotateSaveHint('词条已保存');
+          } catch (e) {
+            setAnnotateError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setAnnotateSaving(false);
+          }
+        })();
+      }, 450);
+    },
+    [client, sessionId, selectedId, sessionOpen, patchNoteLocal],
+  );
+
+  const onAddNote = useCallback(async () => {
+    if (!sessionId || !selectedId || !sessionOpen) return;
+    try {
+      const note = await client.addNote(sessionId, selectedId, {
+        kind: 'hint',
+        body: '新备注',
+      });
+      setSession((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          keyframes: prev.keyframes.map((k) =>
+            k.keyframeId !== selectedId
+              ? k
+              : { ...k, notes: [...(k.notes ?? []), note] },
+          ),
+        };
+      });
+      setAnnotateSaveHint('已添加词条');
+    } catch (e) {
+      setAnnotateError(e instanceof Error ? e.message : String(e));
+    }
+  }, [client, sessionId, selectedId, sessionOpen]);
+
+  const onRemoveNote = useCallback(
+    async (noteId: string) => {
+      if (!sessionId || !selectedId || !sessionOpen) return;
+      try {
+        await client.removeNote(sessionId, selectedId, noteId);
+        setSession((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            keyframes: prev.keyframes.map((k) =>
+              k.keyframeId !== selectedId
+                ? k
+                : {
+                    ...k,
+                    notes: (k.notes ?? []).filter((n) => n.noteId !== noteId),
+                  },
+            ),
+          };
+        });
+        setAnnotateSaveHint('词条已删除');
+      } catch (e) {
+        setAnnotateError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [client, sessionId, selectedId, sessionOpen],
+  );
+
+  const onRelabel = useCallback(async () => {
+    if (!sessionId || !selectedId || !sessionOpen) return;
+    setAnnotateLabeling(true);
+    try {
+      await client.labelApply(sessionId, selectedId, {
+        replaceLlmNotes: true,
+      });
+      await refreshSession(sessionId, { syncFromFromCursor: false });
+      const s = await client.getSession(sessionId);
+      const kf = s.keyframes.find((k) => k.keyframeId === selectedId);
+      if (kf) {
+        setAnnotateDraft({
+          screenName: kf.screenName,
+          tags: kf.tags ?? [],
+        });
+        keyframeSavedSnap.current = JSON.stringify({
+          keyframeId: selectedId,
+          screenName: kf.screenName,
+          tags: kf.tags ?? [],
+        });
+      }
+      setAnnotateSaveHint('已重新标注');
+    } catch (e) {
+      setAnnotateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAnnotateLabeling(false);
+    }
+  }, [client, sessionId, selectedId, sessionOpen, refreshSession]);
+
+  const onCreate = async () => {
+    setBusy(true);
+    try {
+      // 后端 create 会 purge 同 space 的 open 草稿；前端同步清本地会话态
+      const s = await client.createSession({ spaceId: spaceId.trim() });
+      setSessionId(s.sessionId);
+      setSession(s);
+      setStatus(`session ${s.sessionId}`);
+      setSelectedId(null);
+      setAnnotateDraft(null);
+      setFromId('');
+      setViewMode('draft');
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onMarkKeyframe = async () => {
+    if (!sessionId) return;
+    setBusy(true);
+    try {
+      const fromBefore =
+        live.liveKeyframeId || fromId || session?.cursorKeyframeId || '';
+      const shot = await executorClient.getDeviceScreenshot();
+      const screenshotBase64 = shot?.dataUrl;
+      const created = await client.markKeyframe(sessionId, {
+        screenName: screenName.trim() || '未命名屏',
+        caption: caption.trim() || undefined,
+        screenshotBase64: screenshotBase64 ?? undefined,
+      });
+      let autoEdge = false;
+      if (
+        fromBefore &&
+        created.keyframeId &&
+        fromBefore !== created.keyframeId
+      ) {
+        await client.recordTransition(sessionId, {
+          fromKeyframeId: fromBefore,
+          toKeyframeId: created.keyframeId,
+          action: action.trim() || '自动转移',
+        });
+        autoEdge = true;
+      }
+      setStatus(
+        autoEdge
+          ? `关键帧已标记，并自动建立转移`
+          : '关键帧已标记',
+      );
+      const s = await refreshSession(sessionId);
+      const kf = s.keyframes.find((k) => k.keyframeId === created.keyframeId);
+      if (kf) openAnnotate(kf.keyframeId);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onRecordTransition = async () => {
+    if (!sessionId || !fromId) return;
+    setBusy(true);
+    try {
+      const s = await client.getSession(sessionId);
+      const toId = s.cursorKeyframeId;
+      if (!toId || toId === fromId) {
+        setStatus('请先标记目标关键帧（与 from 不同）');
+        return;
+      }
+      await client.recordTransition(sessionId, {
+        fromKeyframeId: fromId,
+        toKeyframeId: toId,
+        action: action.trim() || '未命名动作',
+      });
+      setStatus('转移已记录');
+      setFromId(toId);
+      await refreshSession(sessionId);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSubmit = async () => {
+    if (!sessionId) return;
+    setBusy(true);
+    try {
+      const r = await client.submit(sessionId);
+      setStatus(`已发布 ${r.ref.spaceId}@${r.ref.version}`);
+      await refreshSession(sessionId);
+      await refreshVersions(r.ref.spaceId, r.ref.version);
+      setViewMode('version');
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onChangeTransitionAction = useCallback(
+    (transitionId: string, nextAction: string) => {
+      setSession((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          transitions: prev.transitions.map((t) =>
+            t.transitionId === transitionId ? { ...t, action: nextAction } : t,
+          ),
+        };
+      });
+      if (!sessionId || !sessionOpen) return;
+      const prevTimer = edgeSaveTimers.current[transitionId];
+      if (prevTimer) clearTimeout(prevTimer);
+      edgeSaveTimers.current[transitionId] = setTimeout(() => {
+        void (async () => {
+          setAnnotateSaving(true);
+          setAnnotateError(null);
+          try {
+            await client.updateTransition(sessionId, transitionId, {
+              action: nextAction.trim() || '未命名动作',
+            });
+            setAnnotateSaveHint('转移备注已保存');
+          } catch (e) {
+            setAnnotateError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setAnnotateSaving(false);
+          }
+        })();
+      }, 450);
+    },
+    [client, sessionId, sessionOpen],
+  );
+
+  const onDeleteKeyframe = async () => {
+    if (!sessionId || !selectedId) return;
+    setAnnotateDeleting(true);
+    setAnnotateError(null);
+    try {
+      const next = await client.deleteKeyframe(sessionId, selectedId);
+      setSession(next);
+      if (fromId === selectedId) setFromId(next.cursorKeyframeId ?? '');
+      setSelectedId(null);
+      setAnnotateDraft(null);
+      setStatus('关键帧已删除');
+    } catch (e) {
+      setAnnotateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAnnotateDeleting(false);
+    }
+  };
+
+  return (
+    <div className="omc-panel omc-goal-space-panel">
+      <div className="omc-gs-toolbar">
+        <label className="omc-gs-field inline">
+          spaceId
+          <input
+            value={spaceId}
+            onChange={(e) => setSpaceId(e.target.value)}
+            disabled={Boolean(sessionId) && sessionOpen}
+          />
+        </label>
+        <div className="omc-gs-mode-toggle" role="group" aria-label="视图模式">
+          <button
+            type="button"
+            className={`omc-btn${draftMode ? ' omc-gs-mode-active' : ''}`}
+            onClick={() => {
+              setViewMode('draft');
+              setSelectedId(null);
+              setAnnotateDraft(null);
+            }}
+          >
+            采样草稿
+          </button>
+          <button
+            type="button"
+            className={`omc-btn${!draftMode ? ' omc-gs-mode-active' : ''}`}
+            disabled={versions.length === 0 && !versionsLoading}
+            onClick={() => {
+              setViewMode('version');
+              setSelectedId(null);
+              setAnnotateDraft(null);
+            }}
+          >
+            历史版本
+          </button>
+        </div>
+        {!draftMode && (
+          <label className="omc-gs-field inline">
+            版本
+            <select
+              value={selectedVersion ?? ''}
+              disabled={versionsLoading || versions.length === 0}
+              onChange={(e) => {
+                setSelectedVersion(e.target.value || null);
+                setSelectedId(null);
+                setAnnotateDraft(null);
+              }}
+            >
+              {versions.length === 0 ? (
+                <option value="">无已提交版本</option>
+              ) : (
+                versions.map((v) => (
+                  <option key={v.ref.version} value={v.ref.version}>
+                    {v.ref.version} · {v.keyframeCount}帧/{v.transitionCount}边
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+        )}
+        {draftMode && (
+          <div className="omc-gs-toolbar-btns">
+            <button type="button" className="omc-btn" disabled={busy} onClick={onCreate}>
+              开启采样会话
+            </button>
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={busy || !sessionId || !sessionOpen}
+              onClick={() => void onMarkKeyframe()}
+            >
+              截图并标记关键帧
+            </button>
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={busy || !sessionId || !sessionOpen || !fromId}
+              onClick={() => void onRecordTransition()}
+            >
+              记录转移 (from→cursor)
+            </button>
+            <button
+              type="button"
+              className="omc-btn omc-library-run-btn"
+              disabled={busy || !sessionId || !sessionOpen}
+              onClick={() => void onSubmit()}
+            >
+              提交版本
+            </button>
+          </div>
+        )}
+      </div>
+
+      {draftMode && (
+        <div className="omc-gs-draft-fields">
+          <label className="omc-gs-field">
+            屏名（手动标记时）
+            <input
+              value={screenName}
+              onChange={(e) => setScreenName(e.target.value)}
+              placeholder="WPS 首页"
+            />
+          </label>
+          <label className="omc-gs-field">
+            说明（写入首条词条）
+            <input
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="底部输入是 WPS AI 入口"
+            />
+          </label>
+          <label className="omc-gs-field">
+            转移动作
+            <input
+              value={action}
+              onChange={(e) => setAction(e.target.value)}
+              placeholder="点击底部输入框"
+            />
+          </label>
+          <label className="omc-gs-field">
+            fromKeyframeId
+            <input value={fromId} onChange={(e) => setFromId(e.target.value)} />
+          </label>
+        </div>
+      )}
+
+      <div className="omc-gs-status">
+        {draftMode ? (
+          sessionId ? (
+            <span>
+              会话 <code>{sessionId.slice(0, 8)}…</code> · {session?.status ?? '…'} ·{' '}
+              {session?.keyframes.length ?? 0} 帧 /{' '}
+              {session?.transitions.length ?? 0} 边 · guided:{' '}
+              {guided.phase}
+            </span>
+          ) : (
+            <span className="omc-muted">未开启会话</span>
+          )
+        ) : (
+          <span>
+            预览{' '}
+            <code>
+              {spaceId.trim()}@{selectedVersion ?? '…'}
+            </code>{' '}
+            · {versionGraph?.keyframes.length ?? 0} 帧 /{' '}
+            {versionGraph?.transitions.length ?? 0} 边
+            {versionsLoading ? ' · 加载中…' : ''}
+          </span>
+        )}
+        {status && <span className="omc-gs-status-msg">{status}</span>}
+      </div>
+
+      {draftMode && (
+        <LiveMatchStatusBar
+          enabled={liveEnabled}
+          phase={live.phase}
+          liveKeyframeId={live.liveKeyframeId}
+          liveScreenName={liveScreenName}
+          score={live.liveScore}
+          rejectReason={live.rejectReason}
+          onToggle={setLiveEnabled}
+        />
+      )}
+
+      <div className="omc-gs-workspace">
+        <KeyframeGraphView
+          nodes={nodes}
+          edges={edges}
+          focusKeyframeId={focusKeyframeId}
+          focusGeneration={focusGeneration}
+          onNodeClick={openAnnotate}
+          onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}
+          onPaneClick={() => {
+            setSelectedId(null);
+            setAnnotateDraft(null);
+          }}
+        />
+        <KeyframeAnnotateDrawer
+          open={Boolean(selectedId && annotateDraft && selectedKeyframe)}
+          readOnly={!draftMode}
+          keyframe={
+            selectedKeyframe && annotateDraft
+              ? {
+                  keyframeId: selectedKeyframe.keyframeId,
+                  screenName: annotateDraft.screenName,
+                  tags: annotateDraft.tags,
+                  notes: selectedKeyframe.notes ?? [],
+                  screenshotUrl: resolveScreenshotUrl(
+                    selectedKeyframe.keyframeId,
+                    selectedKeyframe.updatedAt ?? selectedKeyframe.createdAt,
+                  ),
+                }
+              : null
+          }
+          inbound={inbound}
+          outbound={outbound}
+          saving={annotateSaving}
+          saveHint={annotateSaveHint}
+          error={annotateError}
+          labeling={annotateLabeling}
+          onClose={() => {
+            setSelectedId(null);
+            setAnnotateDraft(null);
+          }}
+          onChangeScreenName={(v) =>
+            setAnnotateDraft((prev) =>
+              prev ? { ...prev, screenName: v } : prev,
+            )
+          }
+          onChangeTags={(tags) =>
+            setAnnotateDraft((prev) => (prev ? { ...prev, tags } : prev))
+          }
+          onAddNote={() => void onAddNote()}
+          onChangeNote={onChangeNote}
+          onRemoveNote={(id) => void onRemoveNote(id)}
+          onRelabel={sessionOpen && draftMode ? () => void onRelabel() : undefined}
+          onChangeTransitionAction={onChangeTransitionAction}
+          onDelete={
+            sessionOpen && draftMode ? () => void onDeleteKeyframe() : undefined
+          }
+          deleting={annotateDeleting}
+          onJumpTo={openAnnotate}
+          onSetAsFrom={draftMode ? (id) => setFromId(id) : undefined}
+        />
+      </div>
+    </div>
+  );
+}
