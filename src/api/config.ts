@@ -44,3 +44,12 @@ export const EXECUTOR_BASE = envUrl(
   'EXECUTOR_URL',
   'http://127.0.0.1:4098',
 );
+
+/** Goal Space 服务（交互式采样 / Agent 按需检索） */
+export const GOAL_SPACE_BASE =
+  (typeof window !== 'undefined' &&
+    (import.meta as ImportMeta & { env?: Record<string, string> }).env
+      ?.PUBLIC_GOAL_SPACE_URL) ||
+  (typeof process !== 'undefined' && process.env?.GOAL_SPACE_URL) ||
+  'http://127.0.0.1:4104';
+
