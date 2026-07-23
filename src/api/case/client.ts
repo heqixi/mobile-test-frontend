@@ -2,7 +2,7 @@
  * Case service 客户端（:4102）。
  */
 
-import { CASE_BASE } from '../config.js';
+import { CASE_BASE, LIBRARY_BASE } from '../config.js';
 import { createApi } from '../http.js';
 import type { StepResult } from '../types.js';
 import type {
@@ -21,6 +21,9 @@ import type {
   LibraryRunReportDto,
   LibraryRunReportSummaryItemDto,
   LibraryRunReportWritebackResponseDto,
+  LibraryRunSessionDto,
+  LibraryRunSessionCaseItemDto,
+  LibraryRunSessionSummaryItemDto,
   RunMode,
 } from '../../types/console.js';
 import {
@@ -30,6 +33,30 @@ import {
 } from './mappers.js';
 
 const caseApi = createApi(CASE_BASE);
+
+async function libraryRequest<T>(
+  libraryBase: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const base = (libraryBase || LIBRARY_BASE).replace(/\/$/, '');
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text.trim() ? JSON.parse(text) : {};
+  if (!res.ok) {
+    throw new Error(
+      (data as { error?: string; message?: string }).error ??
+        (data as { message?: string }).message ??
+        `HTTP ${res.status}`,
+    );
+  }
+  return data as T;
+}
 
 function toStepResult(
   run: CaseRunDto,
@@ -341,6 +368,7 @@ export const caseClient = {
     cases: LibraryCaseRunResultInputDto[];
     reportId?: string;
     createdAt?: string;
+    sessionId?: string;
   }) => {
     return caseApi<LibraryRunReportDto>('/api/connector/reports', {
       method: 'POST',
@@ -357,4 +385,58 @@ export const caseClient = {
       { method: 'POST', body: JSON.stringify(body ?? {}) },
     );
   },
+
+  /** Run Session API（直连用例库 :4103） */
+  listRunSessions: (libraryBase?: string) =>
+    libraryRequest<LibraryRunSessionSummaryItemDto[]>(
+      libraryBase ?? LIBRARY_BASE,
+      'GET',
+      '/api/library/run-sessions',
+    ),
+
+  getRunSession: (sessionId: string, libraryBase?: string) =>
+    libraryRequest<LibraryRunSessionDto>(
+      libraryBase ?? LIBRARY_BASE,
+      'GET',
+      `/api/library/run-sessions/${encodeURIComponent(sessionId)}`,
+    ),
+
+  createRunSession: (
+    body: {
+      caseIds: string[];
+      titles?: Record<string, string>;
+      groupName?: string;
+      groupDescription?: string;
+    },
+    libraryBase?: string,
+  ) =>
+    libraryRequest<LibraryRunSessionDto>(
+      libraryBase ?? LIBRARY_BASE,
+      'POST',
+      '/api/library/run-sessions',
+      body,
+    ),
+
+  patchRunSession: (
+    sessionId: string,
+    body: {
+      status?: LibraryRunSessionDto['status'];
+      cursorCaseId?: string | null;
+      reportId?: string | null;
+      cases?: Array<{
+        caseId: string;
+        status?: LibraryRunSessionCaseItemDto['status'];
+        title?: string;
+        result?: LibraryCaseRunResultInputDto;
+      }>;
+      appendCases?: Array<{ caseId: string; title?: string }>;
+    },
+    libraryBase?: string,
+  ) =>
+    libraryRequest<LibraryRunSessionDto>(
+      libraryBase ?? LIBRARY_BASE,
+      'PATCH',
+      `/api/library/run-sessions/${encodeURIComponent(sessionId)}`,
+      body,
+    ),
 };
