@@ -10,6 +10,29 @@ const DEFAULT_BASE =
 
 export type GoalSpaceClientOptions = { baseUrl?: string };
 
+export type GoalSpaceSummaryDto = {
+  spaceId: string;
+  displayName: string;
+  description?: string;
+  latestVersion?: string;
+  tags?: string[];
+  summary?: GoalSpaceSpaceSummaryDto;
+};
+
+export type GoalSpaceSpaceSummaryDto = {
+  overview: string;
+  keywords: string[];
+  flows?: string[];
+  source: 'llm' | 'human' | 'mixed';
+  updatedAt: string;
+  seedKeywords?: string[];
+};
+
+export type GoalSpaceBindDto = {
+  baseUrl: string;
+  spaceIds: string[];
+};
+
 export type KeyframeNoteDto = {
   noteId: string;
   kind: string;
@@ -120,7 +143,8 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
     baseUrl,
     health: () =>
       request<{ ok: boolean; service?: string }>(baseUrl, 'GET', '/health'),
-    listSpaces: () => request<unknown[]>(baseUrl, 'GET', '/api/goal-space/spaces'),
+    listSpaces: () =>
+      request<GoalSpaceSummaryDto[]>(baseUrl, 'GET', '/api/goal-space/spaces'),
     createSession: (input: {
       spaceId: string;
       displayName?: string;
@@ -330,6 +354,44 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       const base = `${baseUrl.replace(/\/$/, '')}/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/keyframes/${encodeURIComponent(keyframeId)}/screenshot`;
       return cacheKey ? `${base}?v=${encodeURIComponent(cacheKey)}` : base;
     },
+    getSpaceSummary: (spaceId: string) =>
+      request<GoalSpaceSpaceSummaryDto>(
+        baseUrl,
+        'GET',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/summary`,
+      ).catch((err: Error) => {
+        if (/not found|404/i.test(err.message)) return null;
+        throw err;
+      }),
+    putSpaceSummary: (
+      spaceId: string,
+      input: {
+        overview: string;
+        keywords: string[];
+        flows?: string[];
+        seedKeywords?: string[];
+      },
+    ) =>
+      request<GoalSpaceSpaceSummaryDto>(
+        baseUrl,
+        'PUT',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/summary`,
+        input,
+      ),
+    generateSpaceSummary: (
+      spaceId: string,
+      input?: {
+        seedKeywords?: string[];
+        extraHints?: string;
+        version?: string;
+      },
+    ) =>
+      request<GoalSpaceSpaceSummaryDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/summary:generate`,
+        input ?? {},
+      ),
     retrieve: (body: {
       spaceId?: string;
       intentText: string;
