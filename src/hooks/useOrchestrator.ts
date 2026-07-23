@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentClient } from '../api/agent/client';
 import { caseClient } from '../api/case/client';
-import { LIBRARY_BASE } from '../api/config';
+import { LIBRARY_BASE, GOAL_SPACE_BASE } from '../api/config';
 import { executorClient } from '../api/executor/client';
+import {
+  createGoalSpaceClient,
+  type GoalSpaceSummaryDto,
+} from '../api/goal-space/client';
 import { healthClient } from '../api/health';
 import { stubClient } from '../api/stubs';
 import {
@@ -37,6 +41,8 @@ import type {
   LibraryCaseRunResultInputDto,
   LibraryRunReportDto,
   LibraryRunReportSummaryItemDto,
+  LibraryRunSessionDto,
+  LibraryRunSessionSummaryItemDto,
   MidsceneTestStatus,
   OrchestratorSession,
   RunMode,
@@ -265,6 +271,67 @@ export function useOrchestrator() {
     null,
   );
   const [libraryUrl, setLibraryUrl] = useState(LIBRARY_BASE);
+  const [goalSpaceUrl, setGoalSpaceUrl] = useState(() => {
+    try {
+      const raw = localStorage.getItem('omc.goalSpace.url');
+      if (raw?.trim()) return raw.trim();
+    } catch {
+      /* ignore */
+    }
+    return GOAL_SPACE_BASE;
+  });
+  const [goalSpaceConnected, setGoalSpaceConnected] = useState(false);
+  const [goalSpaceBusy, setGoalSpaceBusy] = useState(false);
+  const [goalSpaceError, setGoalSpaceError] = useState<string | null>(null);
+  const [goalSpaceSpaces, setGoalSpaceSpaces] = useState<GoalSpaceSummaryDto[]>(
+    [],
+  );
+  const [selectedGoalSpaceIds, setSelectedGoalSpaceIds] = useState<string[]>(
+    () => {
+      try {
+        const raw = localStorage.getItem('omc.goalSpace.selectedIds');
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            return parsed.map(String).filter(Boolean);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      return [];
+    },
+  );
+  const [activeGoalSpaceId, setActiveGoalSpaceId] = useState<string | null>(
+    () => {
+      try {
+        const raw = localStorage.getItem('omc.goalSpace.activeId');
+        return raw?.trim() || null;
+      } catch {
+        return null;
+      }
+    },
+  );
+  const goalSpaceWantConnected = useRef(
+    (() => {
+      try {
+        return localStorage.getItem('omc.goalSpace.connected') === '1';
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const goalSpaceBindRef = useRef<{
+    baseUrl: string;
+    spaceIds: string[];
+  } | null>(null);
+  goalSpaceBindRef.current =
+    goalSpaceConnected && selectedGoalSpaceIds.length > 0
+      ? {
+          baseUrl: goalSpaceUrl.trim() || GOAL_SPACE_BASE,
+          spaceIds: selectedGoalSpaceIds,
+        }
+      : null;
   const [libraryList, setLibraryList] = useState<ConnectedCaseSummaryDto[]>(
     [],
   );
@@ -297,6 +364,14 @@ export function useOrchestrator() {
     useState(false);
   const [librarySequentialRunning, setLibrarySequentialRunning] =
     useState(false);
+  const [activeRunSession, setActiveRunSession] =
+    useState<LibraryRunSessionDto | null>(null);
+  const [libraryRunSessions, setLibraryRunSessions] = useState<
+    LibraryRunSessionSummaryItemDto[]
+  >([]);
+  const sessionPauseRef = useRef(false);
+  const sessionTerminateRef = useRef(false);
+  const activeRunSessionIdRef = useRef<string | null>(null);
 
   const [agentChatMessages, setAgentChatMessages] = useState<
     AgentChatMessage[]
@@ -307,6 +382,8 @@ export function useOrchestrator() {
   const [playgroundExternalRun, setPlaygroundExternalRun] = useState<{
     id: string;
     command: string;
+    actionKind?: string;
+    maxActions?: number;
   } | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
   const agentAbortRequestedRef = useRef(false);
@@ -442,7 +519,18 @@ export function useOrchestrator() {
             try {
               const res = await agentClient.ackPlaygroundRun(requestId);
               if (res?.ok !== true) return;
-              setPlaygroundExternalRun({ id: requestId, command });
+              setPlaygroundExternalRun({
+                id: requestId,
+                command,
+                actionKind:
+                  typeof event.actionKind === 'string'
+                    ? event.actionKind
+                    : undefined,
+                maxActions:
+                  typeof event.maxActions === 'number'
+                    ? event.maxActions
+                    : undefined,
+              });
             } catch {
               // ack 失败（已超时回退 freeform）→ 不启动 UniversalPlayground，避免抢 /execute
             }
@@ -567,6 +655,156 @@ export function useOrchestrator() {
     }
   }, []);
 
+  const refreshGoalSpaceSpaces = useCallback(async (baseUrl?: string) => {
+    const url = (baseUrl ?? goalSpaceUrl).trim() || GOAL_SPACE_BASE;
+    const client = createGoalSpaceClient({ baseUrl: url });
+    const list = await client.listSpaces();
+    setGoalSpaceSpaces(list);
+    setSelectedGoalSpaceIds((prev) => {
+      const next = prev.filter((id) => list.some((s) => s.spaceId === id));
+      if (next.length === 0 && list[0]) return [list[0].spaceId];
+      return next;
+    });
+    setActiveGoalSpaceId((prev) => {
+      if (prev && list.some((s) => s.spaceId === prev)) return prev;
+      return list[0]?.spaceId ?? null;
+    });
+    return list;
+  }, [goalSpaceUrl]);
+
+  const connectGoalSpace = useCallback(async () => {
+    setGoalSpaceBusy(true);
+    setGoalSpaceError(null);
+    try {
+      const url = goalSpaceUrl.trim() || GOAL_SPACE_BASE;
+      const client = createGoalSpaceClient({ baseUrl: url });
+      const h = await client.health();
+      if (!h.ok) {
+        throw new Error(
+          h.service ? `${h.service} unhealthy` : 'Goal Space health failed',
+        );
+      }
+      const list = await refreshGoalSpaceSpaces(url);
+      setGoalSpaceUrl(url);
+      setGoalSpaceConnected(true);
+      goalSpaceWantConnected.current = true;
+      try {
+        localStorage.setItem('omc.goalSpace.connected', '1');
+        localStorage.setItem('omc.goalSpace.url', url);
+      } catch {
+        /* ignore */
+      }
+      const spaceIds =
+        list.length > 0
+          ? (selectedGoalSpaceIds.filter((id) =>
+              list.some((s) => s.spaceId === id),
+            ).length
+              ? selectedGoalSpaceIds.filter((id) =>
+                  list.some((s) => s.spaceId === id),
+                )
+              : [list[0]!.spaceId])
+          : [];
+      try {
+        await agentClient.bindGoalSpace(
+          spaceIds.length > 0 ? { baseUrl: url, spaceIds } : null,
+        );
+      } catch {
+        // agent 未启动时仍允许前端绑定；跑 Instruction 时再带 bind
+      }
+    } catch (err) {
+      setGoalSpaceConnected(false);
+      setGoalSpaceSpaces([]);
+      setSelectedGoalSpaceIds([]);
+      setActiveGoalSpaceId(null);
+      setGoalSpaceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGoalSpaceBusy(false);
+    }
+  }, [goalSpaceUrl, refreshGoalSpaceSpaces, selectedGoalSpaceIds]);
+
+  const disconnectGoalSpace = useCallback(async () => {
+    setGoalSpaceConnected(false);
+    setGoalSpaceSpaces([]);
+    setSelectedGoalSpaceIds([]);
+    setActiveGoalSpaceId(null);
+    setGoalSpaceError(null);
+    goalSpaceWantConnected.current = false;
+    try {
+      localStorage.removeItem('omc.goalSpace.connected');
+      localStorage.removeItem('omc.goalSpace.selectedIds');
+      localStorage.removeItem('omc.goalSpace.activeId');
+    } catch {
+      /* ignore */
+    }
+    try {
+      await agentClient.bindGoalSpace(null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // 刷新后自动重连（连接态存在 localStorage）
+  useEffect(() => {
+    if (!goalSpaceWantConnected.current) return;
+    void connectGoalSpace();
+    // 仅挂载时尝试一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 持久化多选 / 采样主 space
+  useEffect(() => {
+    if (!goalSpaceConnected) return;
+    try {
+      localStorage.setItem(
+        'omc.goalSpace.selectedIds',
+        JSON.stringify(selectedGoalSpaceIds),
+      );
+      if (activeGoalSpaceId) {
+        localStorage.setItem('omc.goalSpace.activeId', activeGoalSpaceId);
+      } else {
+        localStorage.removeItem('omc.goalSpace.activeId');
+      }
+      localStorage.setItem(
+        'omc.goalSpace.url',
+        goalSpaceUrl.trim() || GOAL_SPACE_BASE,
+      );
+    } catch {
+      /* ignore */
+    }
+  }, [
+    goalSpaceConnected,
+    selectedGoalSpaceIds,
+    activeGoalSpaceId,
+    goalSpaceUrl,
+  ]);
+
+  const toggleGoalSpaceId = useCallback((spaceId: string) => {
+    setSelectedGoalSpaceIds((prev) => {
+      const has = prev.includes(spaceId);
+      const next = has
+        ? prev.filter((id) => id !== spaceId)
+        : [...prev, spaceId];
+      setActiveGoalSpaceId((active) => {
+        if (next.length === 0) return null;
+        if (active && next.includes(active)) return active;
+        return next[0] ?? null;
+      });
+      return next;
+    });
+  }, []);
+
+  // 多选变化时同步 agent 会话绑定（按需检索 scope）
+  useEffect(() => {
+    if (!goalSpaceConnected) return;
+    const url = goalSpaceUrl.trim() || GOAL_SPACE_BASE;
+    const spaceIds = selectedGoalSpaceIds;
+    void agentClient
+      .bindGoalSpace(
+        spaceIds.length > 0 ? { baseUrl: url, spaceIds } : null,
+      )
+      .catch(() => undefined);
+  }, [goalSpaceConnected, goalSpaceUrl, selectedGoalSpaceIds]);
+
   const applyCompiledBundle = useCallback(
     (bundle: ConnectedCompiledBundleDto | { empty: true }) => {
       if ('empty' in bundle && bundle.empty) {
@@ -635,6 +873,10 @@ export function useOrchestrator() {
           caseId,
           (event) => {
             if (event.type === 'start') {
+              console.log(
+                '[GoalSpace] 编译用例：不使用前端 Goal Space 绑定；若注入，由 cowork-csv env（GOAL_SPACE_* / COWORK_GOAL_SPACE）决定。看 cowork-library 终端日志 [cowork-csv][goal-space]',
+                { caseId, feBind: goalSpaceBindRef.current },
+              );
               setCompileProgress({
                 caseId,
                 total: event.total,
@@ -989,8 +1231,16 @@ export function useOrchestrator() {
           entry.instruction,
           libraryInstructionsRef.current,
         );
+        const bind = goalSpaceBindRef.current;
+        console.log(
+          '[GoalSpace] 跑 Instruction：按需 retrieve（前端绑定）',
+          bind
+            ? { baseUrl: bind.baseUrl, spaceIds: bind.spaceIds, instructionId }
+            : { bound: false, instructionId },
+        );
         const result = await agentClient.runInstruction(enriched, {
           streamId,
+          goalSpaceBind: bind,
         });
         const finishedAt = result.finishedAt ?? new Date().toISOString();
         const status: AgentInstructionRunState['status'] =
@@ -1169,9 +1419,52 @@ export function useOrchestrator() {
               .catch(() => null);
             if (shot?.ok && shot.dataUrl) screenshotDataUrl = shot.dataUrl;
           }
+          const actionText = (entry.instruction.actions ?? [])
+            .map((a) => (typeof a === 'string' ? a : String(a)))
+            .filter(Boolean)
+            .join('\n');
+          const expectationText =
+            typeof entry.instruction.expectation === 'string'
+              ? entry.instruction.expectation
+              : entry.instruction.expectation != null
+                ? JSON.stringify(entry.instruction.expectation, null, 2)
+                : '';
+          const executorCommands: string[] = [];
+          for (const turn of result?.turns ?? []) {
+            if (!turn || typeof turn !== 'object') continue;
+            const entryTurn = turn as {
+              kind?: string;
+              turn?: {
+                command?: string;
+                toolCalls?: Array<{
+                  arguments?: { prompt?: string; command?: string };
+                }>;
+              };
+            };
+            if (entryTurn.kind !== 'plan' || !entryTurn.turn) continue;
+            const cmd = entryTurn.turn.command?.trim();
+            if (cmd) {
+              executorCommands.push(cmd);
+              continue;
+            }
+            for (const tc of entryTurn.turn.toolCalls ?? []) {
+              const c = (
+                tc.arguments?.prompt ??
+                tc.arguments?.command ??
+                ''
+              ).trim();
+              if (c) executorCommands.push(c);
+            }
+          }
           instructionSummaries!.push({
             instructionId: entry.instruction.instructionId,
             label: entry.label,
+            action: actionText || undefined,
+            expectation: expectationText || undefined,
+            executorCommands:
+              executorCommands.length > 0
+                ? [...new Set(executorCommands)]
+                : undefined,
             satisfied: Boolean(result?.satisfied),
             status: result?.status ?? (result?.satisfied ? 'completed' : 'failed'),
             reason: result?.reason,
@@ -1283,7 +1576,304 @@ export function useOrchestrator() {
     ],
   );
 
-  /** 依次运行用例（未传 / 空则跑全部） */
+  /** 刷新 Run Session 列表 */
+  const refreshRunSessions = useCallback(async () => {
+    try {
+      const list = await caseClient.listRunSessions(
+        libraryUrl.trim() || LIBRARY_BASE,
+      );
+      setLibraryRunSessions(list);
+    } catch {
+      setLibraryRunSessions([]);
+    }
+  }, [libraryUrl]);
+
+  const patchActiveRunSession = useCallback(
+    async (
+      sessionId: string,
+      body: Parameters<typeof caseClient.patchRunSession>[1],
+    ) => {
+      const s = await caseClient.patchRunSession(
+        sessionId,
+        body,
+        libraryUrl.trim() || LIBRARY_BASE,
+      );
+      setActiveRunSession(s);
+      activeRunSessionIdRef.current = s.sessionId;
+      try {
+        localStorage.setItem('omc.library.activeRunSessionId', s.sessionId);
+      } catch {
+        /* ignore */
+      }
+      await refreshRunSessions();
+      return s;
+    },
+    [libraryUrl, refreshRunSessions],
+  );
+
+  const resultToSessionCaseStatus = (
+    result: LibraryCaseRunResultInputDto | null,
+  ): LibraryRunSessionDto['cases'][number]['status'] => {
+    if (!result) return 'interrupted';
+    if (result.status === 'passed') return 'passed';
+    if (result.status === 'interrupted') return 'interrupted';
+    return 'failed';
+  };
+
+  /** 跑完一案后：PATCH session + 增量写报告 */
+  const persistSessionCaseResult = useCallback(
+    async (
+      sessionId: string,
+      result: LibraryCaseRunResultInputDto,
+    ): Promise<LibraryRunSessionDto> => {
+      const status = resultToSessionCaseStatus(result);
+      const session = await patchActiveRunSession(sessionId, {
+        cursorCaseId: null,
+        cases: [
+          {
+            caseId: result.caseId,
+            status,
+            title: result.title,
+            result,
+          },
+        ],
+      });
+      const completedInputs: LibraryCaseRunResultInputDto[] = session.cases
+        .filter((c) => c.result)
+        .map((c) => {
+          const r = c.result!;
+          return {
+            caseId: r.caseId,
+            title: r.title,
+            path: r.path,
+            priority: r.priority,
+            sourceFields: r.sourceFields,
+            status: r.status,
+            durationMs: r.durationMs,
+            reason: r.reason,
+            instructionResults: r.instructionResults,
+          };
+        });
+      if (completedInputs.length > 0) {
+        try {
+          const report = await caseClient.connectorSaveReport({
+            groupName: session.groupName,
+            groupDescription:
+              session.groupDescription ??
+              `Session ${session.sessionId} · ${completedInputs.length}/${session.cases.length}`,
+            deviceType: 'android',
+            cases: completedInputs,
+            reportId: session.reportId,
+            createdAt: session.createdAt,
+            sessionId,
+          });
+          setActiveLibraryReport(report);
+          await refreshLibraryReports();
+          const nextSession = await patchActiveRunSession(sessionId, {
+            reportId: report.reportId,
+          });
+          // 产物路径写在 session 落盘上，重新拉取
+          try {
+            const fresh = await caseClient.getRunSession(
+              sessionId,
+              libraryUrl.trim() || LIBRARY_BASE,
+            );
+            setActiveRunSession(fresh);
+            return fresh;
+          } catch {
+            if (report.artifactsPath) {
+              const withPath = {
+                ...nextSession,
+                artifactsPath: report.artifactsPath,
+              };
+              setActiveRunSession(withPath);
+              return withPath;
+            }
+            return nextSession;
+          }
+        } catch (err) {
+          console.warn(
+            '[RunSession] incremental report failed:',
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
+      return session;
+    },
+    [patchActiveRunSession, refreshLibraryReports, libraryUrl],
+  );
+
+  /**
+   * 从 session 的 pending cases 继续跑（Start / Resume 共用）。
+   * fromCaseId：从该用例起往下跑；该用例无论 pass/fail 都会重跑；其后仍跳过 pass/fail，仅跑 pending/interrupted。
+   */
+  const runSessionLoop = useCallback(
+    async (
+      sessionId: string,
+      options?: { fromCaseId?: string | null },
+    ) => {
+      if (librarySequentialRunning) return;
+      sessionPauseRef.current = false;
+      sessionTerminateRef.current = false;
+      agentAbortRequestedRef.current = false;
+      setLibrarySequentialRunning(true);
+      setError(null);
+      setAgentError(null);
+      try {
+        let session = await caseClient.getRunSession(
+          sessionId,
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        setActiveRunSession(session);
+        activeRunSessionIdRef.current = session.sessionId;
+
+        // 刷新后可能残留 running；标 interrupted，Resume 可继续跑
+        const stuckRunning = session.cases.filter((c) => c.status === 'running');
+        if (stuckRunning.length > 0) {
+          session = await patchActiveRunSession(sessionId, {
+            cursorCaseId: null,
+            cases: stuckRunning.map((c) => ({
+              caseId: c.caseId,
+              status: 'interrupted' as const,
+              title: c.title,
+              result: c.result ?? {
+                caseId: c.caseId,
+                title: c.title,
+                status: 'interrupted' as const,
+                durationMs: 0,
+                reason: 'interrupted',
+                instructionResults: [],
+              },
+            })),
+          });
+        }
+
+        session = await patchActiveRunSession(sessionId, { status: 'running' });
+
+        const fromCaseId = options?.fromCaseId?.trim() || '';
+        let startIndex = 0;
+        let forceRerunCaseId: string | null = null;
+        if (fromCaseId) {
+          const idx = session.cases.findIndex((c) => c.caseId === fromCaseId);
+          if (idx >= 0) {
+            startIndex = idx;
+            forceRerunCaseId = fromCaseId;
+          }
+        }
+
+        const isRunnable = (status: string) =>
+          status === 'pending' || status === 'interrupted';
+
+        for (let i = startIndex; i < session.cases.length; i++) {
+          const item = session.cases[i]!;
+          const forceThis =
+            forceRerunCaseId != null && item.caseId === forceRerunCaseId;
+          // 起点用例（含已成功/失败）强制重跑；其后仅跳过 pass / fail
+          if (!forceThis && !isRunnable(item.status)) continue;
+          if (forceThis) forceRerunCaseId = null;
+          if (sessionPauseRef.current || sessionTerminateRef.current) break;
+
+          session = await patchActiveRunSession(sessionId, {
+            cursorCaseId: item.caseId,
+            cases: [{ caseId: item.caseId, status: 'running' }],
+          });
+
+          const result = await runLibraryCase(item.caseId);
+
+          if (sessionTerminateRef.current) {
+            await patchActiveRunSession(sessionId, {
+              status: 'terminated',
+              cursorCaseId: null,
+              cases: [
+                {
+                  caseId: item.caseId,
+                  status: 'interrupted',
+                  title: item.title,
+                  result: result ?? {
+                    caseId: item.caseId,
+                    title: item.title,
+                    status: 'interrupted',
+                    durationMs: 0,
+                    reason: 'terminated',
+                    instructionResults: [],
+                  },
+                },
+              ],
+            });
+            break;
+          }
+
+          if (sessionPauseRef.current || result?.status === 'interrupted') {
+            const interruptedResult: LibraryCaseRunResultInputDto =
+              result ?? {
+                caseId: item.caseId,
+                title: item.title,
+                status: 'interrupted',
+                durationMs: 0,
+                reason: 'paused',
+                instructionResults: [],
+              };
+            if (interruptedResult.status !== 'interrupted') {
+              interruptedResult.status = 'interrupted';
+              interruptedResult.reason =
+                interruptedResult.reason || 'paused';
+            }
+            await persistSessionCaseResult(sessionId, interruptedResult);
+            await patchActiveRunSession(sessionId, {
+              status: 'paused',
+              cursorCaseId: null,
+            });
+            break;
+          }
+
+          if (result) {
+            session = await persistSessionCaseResult(sessionId, result);
+          }
+
+          if (sessionPauseRef.current || sessionTerminateRef.current) {
+            await patchActiveRunSession(sessionId, {
+              status: sessionTerminateRef.current ? 'terminated' : 'paused',
+              cursorCaseId: null,
+            });
+            break;
+          }
+        }
+
+        session = await caseClient.getRunSession(
+          sessionId,
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        setActiveRunSession(session);
+        const hasRunnable = session.cases.some(
+          (c) => c.status === 'pending' || c.status === 'interrupted',
+        );
+        if (
+          !sessionPauseRef.current &&
+          !sessionTerminateRef.current &&
+          session.status === 'running'
+        ) {
+          await patchActiveRunSession(sessionId, {
+            status: hasRunnable ? 'paused' : 'completed',
+            cursorCaseId: null,
+          });
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLibrarySequentialRunning(false);
+        agentAbortRequestedRef.current = false;
+      }
+    },
+    [
+      librarySequentialRunning,
+      libraryUrl,
+      patchActiveRunSession,
+      persistSessionCaseResult,
+      runLibraryCase,
+    ],
+  );
+
+  /** 依次运行用例 → 创建 Session 并启动；已选 Session 则续跑（跳过 pass/fail） */
   const runLibrarySequentially = useCallback(
     async (caseIds?: string[]) => {
       if (libraryList.length === 0) return;
@@ -1294,43 +1884,63 @@ export function useOrchestrator() {
         : libraryList;
       if (targets.length === 0) return;
 
-      setLibrarySequentialRunning(true);
-      setActiveLibraryReport(null);
-      setError(null);
-      setAgentError(null);
-      agentAbortRequestedRef.current = false;
-      const createdAt = new Date().toISOString();
-      const cases: LibraryCaseRunResultInputDto[] = [];
-      try {
-        for (const item of targets) {
-          if (agentAbortRequestedRef.current) break;
-          const result = await runLibraryCase(item.caseId);
-          if (result) cases.push(result);
-          if (agentAbortRequestedRef.current) break;
-          if (result?.status === 'interrupted') break;
+      const existing = activeRunSession;
+      const canReuseSession =
+        !!existing &&
+        existing.status !== 'terminated' &&
+        !librarySequentialRunning;
+
+      if (canReuseSession && existing) {
+        const known = new Set(existing.caseIds);
+        const toAppend = targets
+          .filter((t) => !known.has(t.caseId))
+          .map((t) => ({ caseId: t.caseId, title: t.title }));
+        if (toAppend.length > 0) {
+          await patchActiveRunSession(existing.sessionId, {
+            appendCases: toAppend,
+          });
         }
-        if (cases.length === 0) return;
-        const report = await caseClient.connectorSaveReport({
+        await runSessionLoop(existing.sessionId, {
+          fromCaseId: idSet ? targets[0]?.caseId : undefined,
+        });
+        return;
+      }
+
+      setActiveLibraryReport(null);
+      const titles: Record<string, string> = {};
+      for (const t of targets) titles[t.caseId] = t.title;
+      const session = await caseClient.createRunSession(
+        {
+          caseIds: targets.map((t) => t.caseId),
+          titles,
           groupName:
             libraryStatus?.source?.displayName ?? 'Cowork CSV library run',
-          groupDescription: `依次运行 ${cases.length}/${targets.length} 条`,
-          deviceType: 'android',
-          cases,
-          createdAt,
-        });
-        setActiveLibraryReport(report);
-        await refreshLibraryReports();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLibrarySequentialRunning(false);
+          groupDescription: `依次运行 ${targets.length} 条`,
+        },
+        libraryUrl.trim() || LIBRARY_BASE,
+      );
+      setActiveRunSession(session);
+      activeRunSessionIdRef.current = session.sessionId;
+      try {
+        localStorage.setItem(
+          'omc.library.activeRunSessionId',
+          session.sessionId,
+        );
+      } catch {
+        /* ignore */
       }
+      await refreshRunSessions();
+      await runSessionLoop(session.sessionId);
     },
     [
+      activeRunSession,
       libraryList,
+      librarySequentialRunning,
       libraryStatus?.source?.displayName,
-      runLibraryCase,
-      refreshLibraryReports,
+      libraryUrl,
+      patchActiveRunSession,
+      refreshRunSessions,
+      runSessionLoop,
     ],
   );
 
@@ -1390,9 +2000,21 @@ export function useOrchestrator() {
     }
   }, [activeLibraryReport, refreshLibraryReports, refreshLibraryList]);
 
-  const libraryReportHtmlUrl = activeLibraryReport
-    ? `${(libraryUrl.trim() || LIBRARY_BASE).replace(/\/$/, '')}/api/library/reports/${encodeURIComponent(activeLibraryReport.reportId)}/html`
-    : null;
+  const libraryBase = (libraryUrl.trim() || LIBRARY_BASE).replace(/\/$/, '');
+  const reportTiedToActiveSession =
+    !!activeLibraryReport &&
+    !!activeRunSession?.sessionId &&
+    activeRunSession.reportId === activeLibraryReport.reportId;
+  const libraryReportHtmlUrl = reportTiedToActiveSession
+    ? `${libraryBase}/api/library/run-sessions/${encodeURIComponent(activeRunSession!.sessionId)}/artifacts/`
+    : activeLibraryReport
+      ? `${libraryBase}/api/library/reports/${encodeURIComponent(activeLibraryReport.reportId)}/html`
+      : null;
+  const libraryReportArtifactsPath = reportTiedToActiveSession
+    ? (activeRunSession?.artifactsPath ??
+      activeLibraryReport?.artifactsPath ??
+      null)
+    : (activeLibraryReport?.artifactsPath ?? null);
 
   /** Instructions 列表：跑当前一步；成功后若有下一步则只跑下一步做 Golden 验证 */
   const runLibraryInstruction = useCallback(
@@ -1580,6 +2202,215 @@ export function useOrchestrator() {
       setAgentError(err instanceof Error ? err.message : String(err));
     }
   }, [activeInstructionId]);
+
+  const pauseLibraryRunSession = useCallback(async () => {
+    sessionPauseRef.current = true;
+    const sid = activeRunSessionIdRef.current;
+    // 先落盘暂停态，列表徽章立即更新；刷新后也不再卡在 running
+    if (sid) {
+      try {
+        const cur = await caseClient.getRunSession(
+          sid,
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        const running = cur.cases.find((c) => c.status === 'running');
+        await patchActiveRunSession(sid, {
+          status: 'paused',
+          cursorCaseId: null,
+          cases: running
+            ? [
+                {
+                  caseId: running.caseId,
+                  status: 'interrupted',
+                  title: running.title,
+                  result: {
+                    caseId: running.caseId,
+                    title: running.title,
+                    status: 'interrupted',
+                    durationMs: 0,
+                    reason: 'paused',
+                    instructionResults: [],
+                  },
+                },
+              ]
+            : undefined,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+    await stopAgent();
+  }, [libraryUrl, patchActiveRunSession, stopAgent]);
+
+  const terminateLibraryRunSession = useCallback(async () => {
+    sessionTerminateRef.current = true;
+    sessionPauseRef.current = true;
+    const sid = activeRunSessionIdRef.current;
+    if (sid) {
+      try {
+        const cur = await caseClient.getRunSession(
+          sid,
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        const running = cur.cases.find((c) => c.status === 'running');
+        await patchActiveRunSession(sid, {
+          status: 'terminated',
+          cursorCaseId: null,
+          cases: running
+            ? [
+                {
+                  caseId: running.caseId,
+                  status: 'interrupted',
+                  title: running.title,
+                  result: {
+                    caseId: running.caseId,
+                    title: running.title,
+                    status: 'interrupted',
+                    durationMs: 0,
+                    reason: 'terminated',
+                    instructionResults: [],
+                  },
+                },
+              ]
+            : undefined,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+    await stopAgent();
+  }, [libraryUrl, patchActiveRunSession, stopAgent]);
+
+  const resumeLibraryRunSession = useCallback(
+    async (sessionId?: string, fromCaseId?: string | null) => {
+      const sid = sessionId ?? activeRunSessionIdRef.current;
+      if (!sid) return;
+      await runSessionLoop(sid, {
+        fromCaseId: fromCaseId?.trim() || undefined,
+      });
+    },
+    [runSessionLoop],
+  );
+
+  /** 将 Session 中失败用例恢复为待跑（列表 ✗ 徽章可点） */
+  const resetSessionCaseToPending = useCallback(
+    async (caseId: string) => {
+      const sid = activeRunSessionIdRef.current;
+      if (!sid || !caseId.trim()) return;
+      try {
+        const cur = await caseClient.getRunSession(
+          sid,
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        const item = cur.cases.find((c) => c.caseId === caseId);
+        if (!item || item.status !== 'failed') return;
+        const reopenSession =
+          cur.status === 'completed' || cur.status === 'terminated';
+        await patchActiveRunSession(sid, {
+          ...(reopenSession ? { status: 'paused' as const } : {}),
+          cases: [
+            {
+              caseId,
+              status: 'pending',
+              title: item.title,
+            },
+          ],
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [libraryUrl, patchActiveRunSession],
+  );
+
+  /** 选中 Session：孤儿 running（FE 未在跑）归一为 paused + interrupted */
+  const selectLibraryRunSession = useCallback(
+    async (sessionId: string | null) => {
+      if (!sessionId) {
+        setActiveRunSession(null);
+        activeRunSessionIdRef.current = null;
+        try {
+          localStorage.removeItem('omc.library.activeRunSessionId');
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      let session = await caseClient.getRunSession(
+        sessionId,
+        libraryUrl.trim() || LIBRARY_BASE,
+      );
+
+      const orphanRunning =
+        session.status === 'running' && !librarySequentialRunning;
+      if (orphanRunning) {
+        const stuck = session.cases.filter((c) => c.status === 'running');
+        session = await caseClient.patchRunSession(
+          sessionId,
+          {
+            status: 'paused',
+            cursorCaseId: null,
+            cases: stuck.map((c) => ({
+              caseId: c.caseId,
+              status: 'interrupted' as const,
+              title: c.title,
+              result: c.result ?? {
+                caseId: c.caseId,
+                title: c.title,
+                status: 'interrupted' as const,
+                durationMs: 0,
+                reason: 'interrupted',
+                instructionResults: [],
+              },
+            })),
+          },
+          libraryUrl.trim() || LIBRARY_BASE,
+        );
+        try {
+          const list = await caseClient.listRunSessions(
+            libraryUrl.trim() || LIBRARY_BASE,
+          );
+          setLibraryRunSessions(list);
+        } catch {
+          /* ignore */
+        }
+      }
+
+      setActiveRunSession(session);
+      activeRunSessionIdRef.current = session.sessionId;
+      try {
+        localStorage.setItem(
+          'omc.library.activeRunSessionId',
+          session.sessionId,
+        );
+      } catch {
+        /* ignore */
+      }
+      if (session.reportId) {
+        try {
+          const report = await caseClient.connectorGetReport(session.reportId);
+          setActiveLibraryReport(report);
+        } catch {
+          /* report may not exist yet */
+        }
+      }
+    },
+    [librarySequentialRunning, libraryUrl],
+  );
+
+  // 挂载时恢复 session 列表与上次选中
+  useEffect(() => {
+    void refreshRunSessions();
+    try {
+      const sid = localStorage.getItem('omc.library.activeRunSessionId');
+      if (sid) {
+        void selectLibraryRunSession(sid).catch(() => undefined);
+      }
+    } catch {
+      /* ignore */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [libraryUrl]);
 
   const compileAll = useCallback(
     async (caseId?: string) => {
@@ -1938,6 +2769,19 @@ export function useOrchestrator() {
     libraryStatus,
     libraryUrl,
     setLibraryUrl,
+    goalSpaceUrl,
+    setGoalSpaceUrl,
+    goalSpaceConnected,
+    goalSpaceBusy,
+    goalSpaceError,
+    goalSpaceSpaces,
+    selectedGoalSpaceIds,
+    activeGoalSpaceId,
+    connectGoalSpace,
+    disconnectGoalSpace,
+    refreshGoalSpaceSpaces,
+    toggleGoalSpaceId,
+    setActiveGoalSpaceId,
     libraryList,
     libraryQuery,
     setLibraryQuery,
@@ -1956,12 +2800,21 @@ export function useOrchestrator() {
     compileLibraryCase,
     runLibraryCase,
     runLibrarySequentially,
+    pauseLibraryRunSession,
+    resumeLibraryRunSession,
+    terminateLibraryRunSession,
+    resetSessionCaseToPending,
+    selectLibraryRunSession,
+    refreshRunSessions,
     compileLibrarySequentially,
     libraryReports,
     activeLibraryReport,
     libraryReportHtmlUrl,
+    libraryReportArtifactsPath,
     libraryReportWritingBack,
     librarySequentialRunning,
+    activeRunSession,
+    libraryRunSessions,
     refreshLibraryReports,
     openLibraryReport,
     closeLibraryReport,
