@@ -20,11 +20,13 @@ export function BrainControlPanel({
     caseOk,
     refreshHealth,
     refreshCases,
+    connectGoalSpace,
+    goalSpaceConnected,
   } = orchestrator;
 
   const isGoal = rightPanelView === 'goal';
   const title = isGoal ? '目标采样' : '用例面板';
-  const connected = isGoal ? true : caseOk;
+  const connected = isGoal ? goalSpaceConnected : caseOk;
   const portLabel = isGoal ? ':4104' : ':4102';
   const serviceLabel = isGoal ? 'GoalSpace' : 'Case';
 
@@ -47,8 +49,12 @@ export function BrainControlPanel({
               type="button"
               className="omc-btn link"
               onClick={() => {
-                void refreshHealth();
-                void refreshCases().catch(() => undefined);
+                if (isGoal) {
+                  void connectGoalSpace();
+                } else {
+                  void refreshHealth();
+                  void refreshCases().catch(() => undefined);
+                }
               }}
             >
               刷新
@@ -62,7 +68,14 @@ export function BrainControlPanel({
       </div>
 
       {isGoal ? (
-        <GoalSpacePanel onGuidedApiChange={onGuidedApiChange} />
+        <GoalSpacePanel
+          goalSpaceUrl={orchestrator.goalSpaceUrl}
+          goalSpaceConnected={orchestrator.goalSpaceConnected}
+          goalSpaceSpaces={orchestrator.goalSpaceSpaces}
+          activeGoalSpaceId={orchestrator.activeGoalSpaceId}
+          onActiveGoalSpaceIdChange={orchestrator.setActiveGoalSpaceId}
+          onGuidedApiChange={onGuidedApiChange}
+        />
       ) : (
         <CaseVizPanel {...orchestrator} />
       )}
