@@ -27,6 +27,8 @@ interface OrchestrateLogItem {
 interface PlaygroundExternalRun {
   id: string;
   command: string;
+  actionKind?: string;
+  maxActions?: number;
 }
 
 interface Props {
@@ -101,6 +103,49 @@ function summarizePlaygroundResult(raw: unknown): string | null {
   return null;
 }
 
+function extractPlaygroundErrorText(errVal: unknown): string | undefined {
+  if (errVal == null || errVal === false || errVal === '') return undefined;
+  if (typeof errVal === 'string') {
+    const t = errVal.trim();
+    return t || undefined;
+  }
+  if (typeof errVal === 'object') {
+    const obj = errVal as {
+      message?: unknown;
+      error?: unknown;
+      cause?: { message?: unknown };
+      name?: unknown;
+    };
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return obj.error.trim();
+    }
+    if (
+      obj.cause &&
+      typeof obj.cause === 'object' &&
+      typeof obj.cause.message === 'string' &&
+      obj.cause.message.trim()
+    ) {
+      return obj.cause.message.trim();
+    }
+    // Abort / APIUserAbortError 常被序列化成几乎空的对象
+    const name = typeof obj.name === 'string' ? obj.name : '';
+    if (/abort/i.test(name)) {
+      return 'Request was aborted (act timeout or cancelled)';
+    }
+    try {
+      const s = JSON.stringify(errVal);
+      if (s && s !== '{}' && s !== 'null') return s;
+    } catch {
+      /* ignore */
+    }
+    return 'Unknown Midscene error (empty error object)';
+  }
+  return String(errVal);
+}
+
 function extractActPrompt(value: unknown): string | null {
   if (typeof value === 'string' && value.trim()) return value.trim();
   if (value && typeof value === 'object') {
@@ -161,6 +206,8 @@ export function PlaygroundChatPanel({
   const splitRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const pendingAgentRunIdRef = useRef<string | null>(null);
+  /** Agent 点击类动作：注入到下一次 Playground aiAct options（若 SDK/服务端支持） */
+  const pendingMaxActionsRef = useRef<number | undefined>(undefined);
 
   const playgroundSDK = useMemo(() => {
     if (!playgroundUrl) return null;
@@ -171,6 +218,8 @@ export function PlaygroundChatPanel({
     const originalExecute = sdk.executeAction.bind(sdk);
     sdk.executeAction = async (actionType, value, options) => {
       const agentRunId = pendingAgentRunIdRef.current;
+      const maxActions = pendingMaxActionsRef.current;
+      pendingMaxActionsRef.current = undefined;
       const startedAt = Date.now();
       // 每次执行时读最新 ref，避免 SDK 闭包过期
       const guided = guidedCaptureRef?.current ?? null;
@@ -193,20 +242,45 @@ export function PlaygroundChatPanel({
         actionType,
         prompt: actionText,
         agentRunId,
+        maxActions,
         guidedEnabled: guided?.enabled,
         fromKeyframeId,
       });
       try {
-        const result = await originalExecute(actionType, value, options);
-        const errVal =
-          result &&
-          typeof result === 'object' &&
-          result !== null &&
-          'error' in result
-            ? (result as { error?: unknown }).error
+        const result = await originalExecute(actionType, value, {
+          ...options,
+          ...(maxActions !== undefined ? { maxActions } : {}),
+        } as typeof options);
+        const resultObj =
+          result && typeof result === 'object' && result !== null
+            ? (result as {
+                error?: unknown;
+                errorMessage?: unknown;
+                message?: unknown;
+              })
+            : null;
+        const errVal = resultObj?.error;
+        // Midscene 常把真实文案放在 errorMessage，error 序列化成空对象 {}
+        const fromErrorMessage =
+          typeof resultObj?.errorMessage === 'string' &&
+          resultObj.errorMessage.trim()
+            ? resultObj.errorMessage.trim()
             : undefined;
+        const fromMessage =
+          typeof resultObj?.message === 'string' && resultObj.message.trim()
+            ? resultObj.message.trim()
+            : undefined;
+        const fromError = extractPlaygroundErrorText(errVal);
+        const errorText =
+          fromErrorMessage ||
+          fromMessage ||
+          (fromError &&
+          fromError !== 'Unknown Midscene error (empty error object)'
+            ? fromError
+            : undefined);
         const hasError = Boolean(
-          errVal != null && errVal !== '' && errVal !== false,
+          errorText ||
+            (errVal != null && errVal !== '' && errVal !== false),
         );
         console.log('[playground] executeAction result', {
           actionType,
@@ -214,12 +288,6 @@ export function PlaygroundChatPanel({
         });
         if (agentRunId) {
           pendingAgentRunIdRef.current = null;
-          const errorText =
-            typeof errVal === 'string'
-              ? errVal
-              : errVal
-                ? String(errVal)
-                : undefined;
           await agentClient
             .completePlaygroundRun(agentRunId, {
               ok: !errorText,
@@ -278,10 +346,15 @@ export function PlaygroundChatPanel({
   useEffect(() => {
     if (!playgroundExternalRun?.id || !playgroundExternalRun.command) return;
     pendingAgentRunIdRef.current = playgroundExternalRun.id;
+    pendingMaxActionsRef.current = playgroundExternalRun.maxActions;
     setExternalRunRequest({
       id: playgroundExternalRun.id,
       value: { type: 'aiAct', prompt: playgroundExternalRun.command },
-      displayContent: `[Agent] ${playgroundExternalRun.command}`,
+      displayContent: `[Agent] ${playgroundExternalRun.command}${
+        playgroundExternalRun.actionKind
+          ? ` · ${playgroundExternalRun.actionKind}`
+          : ''
+      }`,
       reportDisplay: {
         type: 'aiAct',
         prompt: playgroundExternalRun.command,
