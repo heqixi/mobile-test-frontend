@@ -3,6 +3,7 @@ import {
   createGoalSpaceClient,
   type GoalSpaceGraphDto,
   type GoalSpaceSessionDto,
+  type GoalSpaceSpaceSummaryDto,
   type GoalSpaceVersionMetaDto,
   type KeyframeNoteDto,
 } from '../../api/goal-space/client';
@@ -19,13 +20,32 @@ import { useLiveKeyframeMatch } from './useLiveKeyframeMatch';
 
 type ViewMode = 'draft' | 'version';
 
-type Props = {
+export type GoalSpacePanelBindProps = {
+  goalSpaceUrl: string;
+  goalSpaceConnected: boolean;
+  goalSpaceSpaces: Array<{
+    spaceId: string;
+    displayName: string;
+    latestVersion?: string;
+  }>;
+  activeGoalSpaceId: string | null;
+  onActiveGoalSpaceIdChange: (spaceId: string) => void;
   onGuidedApiChange?: (api: GuidedCaptureApi | null) => void;
 };
 
-export function GoalSpacePanel({ onGuidedApiChange }: Props) {
-  const client = useMemo(() => createGoalSpaceClient(), []);
-  const [spaceId, setSpaceId] = useState('cowork-android');
+export function GoalSpacePanel({
+  goalSpaceUrl,
+  goalSpaceConnected,
+  goalSpaceSpaces,
+  activeGoalSpaceId,
+  onActiveGoalSpaceIdChange,
+  onGuidedApiChange,
+}: GoalSpacePanelBindProps) {
+  const client = useMemo(
+    () => createGoalSpaceClient({ baseUrl: goalSpaceUrl }),
+    [goalSpaceUrl],
+  );
+  const spaceId = activeGoalSpaceId?.trim() || '';
   const [viewMode, setViewMode] = useState<ViewMode>('draft');
   const [versions, setVersions] = useState<GoalSpaceVersionMetaDto[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
@@ -53,6 +73,16 @@ export function GoalSpacePanel({ onGuidedApiChange }: Props) {
   const [annotateSaveHint, setAnnotateSaveHint] = useState<string | null>(null);
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [focusGeneration, setFocusGeneration] = useState(0);
+  const [summaryOverview, setSummaryOverview] = useState('');
+  const [summaryKeywords, setSummaryKeywords] = useState('');
+  const [summaryFlows, setSummaryFlows] = useState('');
+  const [summarySeed, setSummarySeed] = useState('');
+  const [summaryMeta, setSummaryMeta] = useState<{
+    source?: string;
+    updatedAt?: string;
+  }>({});
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
   const lastFocusId = useRef<string | null>(null);
   const keyframeSavedSnap = useRef('');
   const edgeSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>(
@@ -102,6 +132,106 @@ export function GoalSpacePanel({ onGuidedApiChange }: Props) {
     },
     [client],
   );
+
+  const applySummaryDto = useCallback((s: GoalSpaceSpaceSummaryDto | null) => {
+    if (!s) {
+      setSummaryOverview('');
+      setSummaryKeywords('');
+      setSummaryFlows('');
+      setSummarySeed('');
+      setSummaryMeta({});
+      return;
+    }
+    setSummaryOverview(s.overview ?? '');
+    setSummaryKeywords((s.keywords ?? []).join(', '));
+    setSummaryFlows((s.flows ?? []).join('\n'));
+    setSummarySeed((s.seedKeywords ?? []).join(', '));
+    setSummaryMeta({ source: s.source, updatedAt: s.updatedAt });
+  }, []);
+
+  const refreshSpaceSummary = useCallback(
+    async (sid: string) => {
+      if (!sid.trim()) {
+        applySummaryDto(null);
+        return;
+      }
+      setSummaryError(null);
+      try {
+        const s = await client.getSpaceSummary(sid.trim());
+        applySummaryDto(s);
+      } catch (err) {
+        applySummaryDto(null);
+        setSummaryError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client, applySummaryDto],
+  );
+
+  useEffect(() => {
+    const sid = spaceId.trim();
+    if (!sid || !goalSpaceConnected) {
+      applySummaryDto(null);
+      return;
+    }
+    void refreshSpaceSummary(sid);
+  }, [spaceId, goalSpaceConnected, refreshSpaceSummary, applySummaryDto]);
+
+  const onSaveSummary = async () => {
+    if (!spaceId.trim()) return;
+    setSummaryBusy(true);
+    setSummaryError(null);
+    try {
+      const keywords = summaryKeywords
+        .split(/[,，、\n]/)
+        .map((k) => k.trim())
+        .filter(Boolean);
+      const flows = summaryFlows
+        .split('\n')
+        .map((f) => f.trim())
+        .filter(Boolean);
+      const seedKeywords = summarySeed
+        .split(/[,，、\n]/)
+        .map((k) => k.trim())
+        .filter(Boolean);
+      const saved = await client.putSpaceSummary(spaceId.trim(), {
+        overview: summaryOverview,
+        keywords,
+        flows,
+        seedKeywords,
+      });
+      applySummaryDto(saved);
+      setStatus('已保存 space summary');
+    } catch (err) {
+      setSummaryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSummaryBusy(false);
+    }
+  };
+
+  const onGenerateSummary = async () => {
+    if (!spaceId.trim()) return;
+    setSummaryBusy(true);
+    setSummaryError(null);
+    try {
+      const seedKeywords = summarySeed
+        .split(/[,，、\n]/)
+        .map((k) => k.trim())
+        .filter(Boolean);
+      const generated = await client.generateSpaceSummary(spaceId.trim(), {
+        seedKeywords,
+        version:
+          viewMode === 'version' && selectedVersion
+            ? selectedVersion
+            : undefined,
+      });
+      applySummaryDto(generated);
+      setStatus('已用 LLM 生成 space summary');
+    } catch (err) {
+      setSummaryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSummaryBusy(false);
+    }
+  };
 
   useEffect(() => {
     const sid = spaceId.trim();
@@ -664,15 +794,39 @@ export function GoalSpacePanel({ onGuidedApiChange }: Props) {
 
   return (
     <div className="omc-panel omc-goal-space-panel">
+      {!goalSpaceConnected || !spaceId ? (
+        <p className="omc-muted">
+          请先在「用例面板」连接 Goal Space 并勾选至少一个 space，再设采样主
+          space。
+        </p>
+      ) : null}
       <div className="omc-gs-toolbar">
         <label className="omc-gs-field inline">
-          spaceId
-          <input
+          采样 space
+          <select
             value={spaceId}
-            onChange={(e) => setSpaceId(e.target.value)}
-            disabled={Boolean(sessionId) && sessionOpen}
-          />
+            disabled={
+              !goalSpaceConnected ||
+              (Boolean(sessionId) && sessionOpen) ||
+              goalSpaceSpaces.length === 0
+            }
+            onChange={(e) => onActiveGoalSpaceIdChange(e.target.value)}
+          >
+            {goalSpaceSpaces.length === 0 ? (
+              <option value="">无可用 space</option>
+            ) : (
+              goalSpaceSpaces.map((s) => (
+                <option key={s.spaceId} value={s.spaceId}>
+                  {s.displayName || s.spaceId}
+                  {s.latestVersion ? ` · ${s.latestVersion}` : ''}
+                </option>
+              ))
+            )}
+          </select>
         </label>
+        <span className="omc-muted omc-gs-bind-url" title={goalSpaceUrl}>
+          {goalSpaceUrl.replace(/^https?:\/\//, '')}
+        </span>
         <div className="omc-gs-mode-toggle" role="group" aria-label="视图模式">
           <button
             type="button"
@@ -724,9 +878,9 @@ export function GoalSpacePanel({ onGuidedApiChange }: Props) {
         )}
         {draftMode && (
           <div className="omc-gs-toolbar-btns">
-            <button type="button" className="omc-btn" disabled={busy} onClick={onCreate}>
-              开启采样会话
-            </button>
+          <button type="button" className="omc-btn" disabled={busy || !goalSpaceConnected || !spaceId} onClick={onCreate}>
+            开启采样会话
+          </button>
             <button
               type="button"
               className="omc-btn"
@@ -754,6 +908,82 @@ export function GoalSpacePanel({ onGuidedApiChange }: Props) {
           </div>
         )}
       </div>
+
+      {goalSpaceConnected && spaceId ? (
+        <section className="omc-gs-summary">
+          <header className="omc-gs-summary-head">
+            <h4>Space Summary</h4>
+            <span className="omc-muted">
+              {summaryMeta.source
+                ? `${summaryMeta.source}${summaryMeta.updatedAt ? ` · ${summaryMeta.updatedAt.slice(0, 19)}` : ''}`
+                : '未保存'}
+            </span>
+            <div className="omc-gs-summary-actions">
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={summaryBusy || !spaceId}
+                onClick={() => void onGenerateSummary()}
+                title="用最新（或所选历史版本）图 JSON + 种子关键词调用 LLM"
+              >
+                LLM 生成
+              </button>
+              <button
+                type="button"
+                className="omc-btn primary"
+                disabled={summaryBusy || !spaceId}
+                onClick={() => void onSaveSummary()}
+              >
+                保存
+              </button>
+            </div>
+          </header>
+          <p className="omc-muted omc-gs-summary-hint">
+            挂在当前 space；生成时把压缩后的 graph JSON 与关键词交给大模型。需已发布版本。
+          </p>
+          {summaryError ? (
+            <div className="omc-error">{summaryError}</div>
+          ) : null}
+          <label className="omc-gs-field">
+            概述
+            <textarea
+              rows={3}
+              value={summaryOverview}
+              onChange={(e) => setSummaryOverview(e.target.value)}
+              placeholder="2～5 句：业务域、主路径、关键入口"
+              disabled={summaryBusy}
+            />
+          </label>
+          <label className="omc-gs-field">
+            关键词（逗号分隔）
+            <input
+              value={summaryKeywords}
+              onChange={(e) => setSummaryKeywords(e.target.value)}
+              placeholder="WPS, AI 对话, 文档首页"
+              disabled={summaryBusy}
+            />
+          </label>
+          <label className="omc-gs-field">
+            种子关键词（生成用，逗号分隔）
+            <input
+              value={summarySeed}
+              onChange={(e) => setSummarySeed(e.target.value)}
+              placeholder="可选；与图中屏名/控件合并后喂给 LLM"
+              disabled={summaryBusy}
+            />
+          </label>
+          <label className="omc-gs-field">
+            主路径（每行一条，可选）
+            <textarea
+              rows={2}
+              value={summaryFlows}
+              onChange={(e) => setSummaryFlows(e.target.value)}
+              placeholder="从首页到 AI 对话：点击底部输入框"
+              disabled={summaryBusy}
+            />
+          </label>
+        </section>
+      ) : null}
 
       {draftMode && (
         <div className="omc-gs-draft-fields">
