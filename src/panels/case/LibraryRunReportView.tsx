@@ -10,8 +10,10 @@ type Props = {
   writingBack?: boolean;
   onClose: () => void;
   onWriteback: () => void;
-  /** Midscene HTML（业务库直链） */
+  /** Midscene HTML（业务库直链；优先 Session artifacts） */
   htmlUrl?: string | null;
+  /** 本机产物目录（整夹可拷贝） */
+  artifactsPath?: string | null;
 };
 
 type StatusFilter = 'all' | 'passed' | 'failed' | 'other';
@@ -36,18 +38,56 @@ type DumpExecution = {
   tasks?: DumpTask[];
 };
 
-function statusClass(status: MidsceneTestStatus): string {
+const CASE_SOURCE_FIELDS = [
+  '用例标题',
+  '前提条件',
+  '操作步骤',
+  '预期结果',
+  '用例等级',
+  '目录1',
+  '目录2',
+  '目录3',
+] as const;
+
+function statusClass(status: string): string {
   switch (status) {
     case 'passed':
+    case 'completed':
       return 'omc-pass';
     case 'failed':
     case 'timedOut':
       return 'omc-fail';
     case 'interrupted':
+    case 'aborted':
       return 'omc-warn';
     default:
       return 'omc-muted';
   }
+}
+
+function statusLabel(status: MidsceneTestStatus | string): string {
+  switch (status) {
+    case 'passed':
+    case 'completed':
+      return '通过';
+    case 'failed':
+      return '失败';
+    case 'timedOut':
+      return '超时';
+    case 'interrupted':
+    case 'aborted':
+      return '暂停';
+    case 'skipped':
+      return '跳过';
+    default:
+      return status;
+  }
+}
+
+function formatMs(ms?: number): string {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 function dumpTasks(c: LibraryCaseRunResultDto): DumpTask[] {
@@ -64,21 +104,87 @@ function taskScreenshotDataUrl(task: DumpTask): string | undefined {
   return `data:image/png;base64,${b64}`;
 }
 
-function firstFailedTask(tasks: DumpTask[]): DumpTask | undefined {
-  return tasks.find((t) => t.status === 'failed' || t.status === 'cancelled');
+function normalizeShot(dataUrl?: string): string | undefined {
+  const s = dataUrl?.trim();
+  if (!s) return undefined;
+  if (s.startsWith('data:')) return s;
+  return `data:image/png;base64,${s}`;
+}
+
+type StepView = {
+  key: string;
+  index: number;
+  label: string;
+  status: string;
+  satisfied?: boolean;
+  action?: string;
+  expectation?: string;
+  executorCommands?: string[];
+  reason?: string;
+  durationMs?: number;
+  screenshot?: string;
+};
+
+function buildSteps(c: LibraryCaseRunResultDto): StepView[] {
+  const irs = c.instructionResults ?? [];
+  if (irs.length > 0) {
+    return irs.map((ir, i) => ({
+      key: ir.instructionId || `ir-${i}`,
+      index: i + 1,
+      label: ir.label || `Instruction #${i + 1}`,
+      status: ir.status,
+      satisfied: ir.satisfied,
+      action: ir.action,
+      expectation: ir.expectation,
+      executorCommands: ir.executorCommands,
+      reason: ir.reason,
+      durationMs: ir.durationMs,
+      screenshot: normalizeShot(ir.screenshotDataUrl),
+    }));
+  }
+  return dumpTasks(c).map((t, i) => ({
+    key: t.taskId || `task-${i}`,
+    index: i + 1,
+    label: t.subType || `步骤 ${i + 1}`,
+    status: t.status || '—',
+    reason: t.errorMessage || t.thought,
+    durationMs: t.timing?.cost,
+    screenshot: taskScreenshotDataUrl(t),
+  }));
+}
+
+function caseSourceRows(
+  c: LibraryCaseRunResultDto,
+): Array<{ key: string; value: string }> {
+  const fields = c.sourceFields ?? {};
+  const rows: Array<{ key: string; value: string }> = [];
+  for (const key of CASE_SOURCE_FIELDS) {
+    const v = fields[key]?.trim();
+    if (v) rows.push({ key, value: v });
+  }
+  if (rows.length === 0) {
+    for (const [key, value] of Object.entries(fields)) {
+      const v = value?.trim();
+      if (v) rows.push({ key, value: v });
+    }
+  }
+  return rows;
 }
 
 /**
- * 用例库运行报告：左侧用例列表 + 状态筛选 + 中间截图/失败概要。
- * Midscene HTML 查看器另开；其左侧是「当前用例内步骤」，用例切换在顶部下拉。
+ * 用例库运行报告：原始 Case 置顶 + Instruction 步骤（action / expectation / 命令 / 截图）。
  */
 export function LibraryRunReportView(props: Props) {
   const { report } = props;
   const s = report.summary;
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(
-    () => report.cases.find((c) => c.status === 'failed')?.caseId ?? report.cases[0]?.caseId ?? null,
+    () =>
+      report.cases.find((c) => c.status === 'failed')?.caseId ??
+      report.cases[0]?.caseId ??
+      null,
   );
+  const [copied, setCopied] = useState(false);
 
   const filteredCases = useMemo(() => {
     return report.cases.filter((c) => {
@@ -99,8 +205,21 @@ export function LibraryRunReportView(props: Props) {
     filteredCases[0] ??
     null;
 
-  const tasks = selected ? dumpTasks(selected) : [];
-  const failedTask = selected ? firstFailedTask(tasks) : undefined;
+  const steps = selected ? buildSteps(selected) : [];
+  const sourceRows = selected ? caseSourceRows(selected) : [];
+  const artifactsPath =
+    props.artifactsPath?.trim() || report.artifactsPath?.trim() || '';
+
+  const copyLink = async () => {
+    if (!props.htmlUrl) return;
+    try {
+      await navigator.clipboard.writeText(props.htmlUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <section className="omc-library-report-view">
@@ -119,17 +238,6 @@ export function LibraryRunReportView(props: Props) {
           </p>
         </div>
         <div className="omc-case-library-block-actions">
-          {props.htmlUrl && (
-            <a
-              className="omc-btn"
-              href={props.htmlUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="Midscene 查看器：顶部下拉可切换/筛选全部用例；左侧是当前用例的步骤"
-            >
-              打开 Midscene 报告
-            </a>
-          )}
           <button
             type="button"
             className="omc-btn primary"
@@ -144,6 +252,53 @@ export function LibraryRunReportView(props: Props) {
           </button>
         </div>
       </header>
+
+      {(props.htmlUrl || artifactsPath) && (
+        <div className="omc-library-report-share">
+          {props.htmlUrl && (
+            <div className="omc-library-report-share-row">
+              <span className="omc-muted">独立链接</span>
+              <input
+                className="omc-library-report-share-input"
+                readOnly
+                value={props.htmlUrl}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                className="omc-btn"
+                title="复制链接"
+                onClick={() => void copyLink()}
+              >
+                {copied ? '已复制' : '复制'}
+              </button>
+              <a
+                className="omc-btn"
+                href={props.htmlUrl}
+                target="_blank"
+                rel="noreferrer"
+                title="在新标签打开 Midscene 报告"
+              >
+                打开
+              </a>
+            </div>
+          )}
+          {artifactsPath && (
+            <div className="omc-library-report-share-row">
+              <span className="omc-muted">产物目录</span>
+              <code
+                className="omc-library-report-share-path"
+                title="整夹拷贝后，用浏览器打开目录内 index.html 即可离线查看"
+              >
+                {artifactsPath}
+              </code>
+              <span className="omc-muted omc-library-report-share-hint">
+                整夹拷贝 · 打开 index.html
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="omc-library-report-filters" role="tablist">
         <button
@@ -192,11 +347,11 @@ export function LibraryRunReportView(props: Props) {
                 }`}
                 onClick={() => setSelectedId(c.caseId)}
               >
-                <span className={statusClass(c.status)}>{c.status}</span>
-                <span className="omc-library-report-case-title">{c.title}</span>
-                <span className="omc-muted">
-                  {Math.round(c.durationMs)}ms
+                <span className={statusClass(c.status)}>
+                  {statusLabel(c.status)}
                 </span>
+                <span className="omc-library-report-case-title">{c.title}</span>
+                <span className="omc-muted">{formatMs(c.durationMs)}</span>
               </button>
             ))
           )}
@@ -207,75 +362,168 @@ export function LibraryRunReportView(props: Props) {
             <p className="omc-muted">请选择左侧用例</p>
           ) : (
             <>
-              <div className="omc-library-report-detail-head">
-                <h5>
-                  <span className={statusClass(selected.status)}>
-                    {selected.status}
-                  </span>{' '}
-                  {selected.title}
-                </h5>
-                <p className="omc-muted">
-                  {selected.path?.join(' / ') || '—'}
-                  {selected.priority ? ` · ${selected.priority}` : ''}
-                  {` · ${Math.round(selected.durationMs)}ms`}
-                </p>
+              <article className="omc-report-case-hero">
+                <div className="omc-report-case-hero-top">
+                  <span
+                    className={`omc-report-status-pill ${statusClass(selected.status)}`}
+                  >
+                    {statusLabel(selected.status)}
+                  </span>
+                  <h5 className="omc-report-case-title">{selected.title}</h5>
+                  <span className="omc-muted omc-report-case-meta">
+                    {selected.path?.join(' / ') || '—'}
+                    {selected.priority ? ` · ${selected.priority}` : ''}
+                    {` · ${formatMs(selected.durationMs)}`}
+                  </span>
+                </div>
                 {selected.reason && (
-                  <p className="omc-library-report-reason">
+                  <p
+                    className={`omc-report-case-reason${
+                      selected.status === 'failed' ||
+                      selected.status === 'timedOut'
+                        ? ' is-fail'
+                        : ''
+                    }`}
+                  >
                     {selected.status === 'failed' ||
                     selected.status === 'timedOut'
-                      ? '失败原因：'
-                      : '说明：'}
-                    {selected.reason}
+                      ? '失败原因'
+                      : '说明'}
+                    ：{selected.reason}
                   </p>
                 )}
-                {failedTask && (
-                  <p className="omc-library-report-fail-step omc-fail">
-                    失败步骤：
-                    {failedTask.subType || failedTask.taskId || 'unknown'}
-                    {failedTask.errorMessage
-                      ? ` — ${failedTask.errorMessage}`
-                      : ''}
-                  </p>
+                {sourceRows.length > 0 && (
+                  <dl className="omc-report-case-source">
+                    {sourceRows.map((row) => (
+                      <div key={row.key} className="omc-report-case-source-row">
+                        <dt>{row.key}</dt>
+                        <dd>{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
                 )}
+              </article>
+
+              <div className="omc-report-steps-head">
+                <h6>Instructions</h6>
+                <span className="omc-muted">{steps.length} 步</span>
               </div>
 
-              <div className="omc-library-report-shots">
-                {tasks.length === 0 ? (
-                  <p className="omc-muted">无步骤截图</p>
-                ) : (
-                  tasks.map((t, i) => {
-                    const src = taskScreenshotDataUrl(t);
+              {steps.length === 0 ? (
+                <p className="omc-muted">无 Instruction 步骤</p>
+              ) : (
+                <ol className="omc-report-steps">
+                  {steps.map((step) => {
                     const failed =
-                      t.status === 'failed' || t.status === 'cancelled';
+                      step.satisfied === false ||
+                      step.status === 'failed' ||
+                      step.status === 'aborted' ||
+                      step.status === 'cancelled';
                     return (
-                      <figure
-                        key={t.taskId || `step-${i}`}
-                        className={`omc-library-report-shot${
-                          failed ? ' is-failed' : ''
-                        }`}
+                      <li
+                        key={step.key}
+                        className={`omc-report-step${failed ? ' is-failed' : ''}`}
                       >
-                        <figcaption>
-                          <span className={failed ? 'omc-fail' : 'omc-pass'}>
-                            {t.status || '—'}
-                          </span>{' '}
-                          {t.subType || `步骤 ${i + 1}`}
-                          {t.timing?.cost != null
-                            ? ` · ${Math.round(t.timing.cost)}ms`
-                            : ''}
-                          {t.errorMessage ? (
-                            <div className="omc-fail">{t.errorMessage}</div>
-                          ) : null}
-                        </figcaption>
-                        {src ? (
-                          <img src={src} alt={t.subType || `step ${i + 1}`} />
-                        ) : (
-                          <div className="omc-muted">无截图</div>
-                        )}
-                      </figure>
+                        <div className="omc-report-step-main">
+                          <header className="omc-report-step-head">
+                            <span className="omc-report-step-index">
+                              #{step.index}
+                            </span>
+                            <span
+                              className={`omc-report-status-pill ${statusClass(
+                                failed
+                                  ? 'failed'
+                                  : step.satisfied
+                                    ? 'passed'
+                                    : step.status,
+                              )}`}
+                            >
+                              {statusLabel(
+                                failed
+                                  ? 'failed'
+                                  : step.satisfied
+                                    ? 'passed'
+                                    : step.status,
+                              )}
+                            </span>
+                            <strong className="omc-report-step-label">
+                              {step.label}
+                            </strong>
+                            <span className="omc-muted">
+                              {formatMs(step.durationMs)}
+                            </span>
+                          </header>
+
+                          <div className="omc-report-step-fields">
+                            {step.action && (
+                              <div className="omc-report-field">
+                                <span className="omc-report-field-label">
+                                  Action
+                                </span>
+                                <pre className="omc-report-field-value">
+                                  {step.action}
+                                </pre>
+                              </div>
+                            )}
+                            {step.expectation && (
+                              <div className="omc-report-field is-emphasis">
+                                <span className="omc-report-field-label">
+                                  Expectation
+                                </span>
+                                <pre className="omc-report-field-value">
+                                  {step.expectation}
+                                </pre>
+                              </div>
+                            )}
+                            {step.executorCommands &&
+                              step.executorCommands.length > 0 && (
+                                <div className="omc-report-field is-command">
+                                  <span className="omc-report-field-label">
+                                    Executor 命令
+                                  </span>
+                                  <ul className="omc-report-commands">
+                                    {step.executorCommands.map((cmd, i) => (
+                                      <li key={`${step.key}-cmd-${i}`}>
+                                        <code>{cmd}</code>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            {step.reason && (
+                              <div
+                                className={`omc-report-field${
+                                  failed ? ' is-fail' : ''
+                                }`}
+                              >
+                                <span className="omc-report-field-label">
+                                  {failed ? '失败原因' : '说明'}
+                                </span>
+                                <p className="omc-report-field-value">
+                                  {step.reason}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <figure className="omc-report-step-shot">
+                          {step.screenshot ? (
+                            <img
+                              src={step.screenshot}
+                              alt={`step ${step.index}`}
+                            />
+                          ) : (
+                            <div className="omc-muted omc-report-step-shot-empty">
+                              无截图
+                            </div>
+                          )}
+                        </figure>
+                      </li>
                     );
-                  })
-                )}
-              </div>
+                  })}
+                </ol>
+              )}
             </>
           )}
         </div>
