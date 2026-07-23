@@ -10,11 +10,13 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
+    "@dagrejs/dagre": "^1.1.8",
     "@midscene/core": "file:../mobile-test-backend/vendor/midscene/core",
     "@midscene/playground": "file:../mobile-test-backend/vendor/midscene/playground",
     "@midscene/shared": "file:../mobile-test-backend/vendor/midscene/shared",
     "@midscene/visualizer": "file:../mobile-test-backend/vendor/midscene/visualizer",
     "@midscene/web": "file:../mobile-test-backend/vendor/midscene/web",
+    "@xyflow/react": "^12.11.2",
     "@yume-chan/scrcpy": "^2.3.0",
     "@yume-chan/scrcpy-decoder-webcodecs": "^2.5.3",
     "antd": "^5.29.3",
@@ -31,6 +33,7 @@
     "@rsbuild/plugin-node-polyfill": "^1.4.6",
     "@rsbuild/plugin-react": "^1.4.1",
     "@rsbuild/plugin-svgr": "^2.0.5",
+    "@types/dagre": "^0.7.54",
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
     "typescript": "^5.7.0"
