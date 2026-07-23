@@ -16,6 +16,8 @@ import type {
   InstructionDto,
   LibraryRunReportDto,
   LibraryRunReportSummaryItemDto,
+  LibraryRunSessionDto,
+  LibraryRunSessionSummaryItemDto,
 } from '../../types/console';
 import { AgentStatusBar } from './AgentStatusBar';
 import { InstructionFormattedList } from './InstructionFormattedList';
@@ -23,6 +25,27 @@ import { LibraryRunReportView } from './LibraryRunReportView';
 
 const LONG_PRESS_MS = 320;
 const MOVE_CANCEL_PX = 16;
+
+const SESSION_STATUS_LABEL: Record<
+  NonNullable<LibraryRunSessionDto['status']>,
+  string
+> = {
+  running: '运行中',
+  paused: '已暂停',
+  completed: '已完成',
+  terminated: '已终止',
+};
+
+const CASE_SESSION_BADGE: Record<
+  string,
+  { label: string; className: string }
+> = {
+  pending: { label: '待跑', className: 'phase-idle' },
+  running: { label: '运行中', className: 'phase-running' },
+  passed: { label: '✓', className: 'phase-completed' },
+  failed: { label: '✗', className: 'phase-failed' },
+  interrupted: { label: '暂停', className: 'phase-aborted' },
+};
 
 /** 列表以远端顺序为准（刷新 / 回写后同步） */
 function reconcileOrderIds(
@@ -56,6 +79,24 @@ type Props = {
   libraryUrl: string;
   onLibraryUrlChange: (url: string) => void;
   status: ConnectorStatusDto | null;
+  /** Goal Space 连接（Agent 按需检索 scope） */
+  goalSpaceUrl: string;
+  onGoalSpaceUrlChange: (url: string) => void;
+  goalSpaceConnected: boolean;
+  goalSpaceBusy?: boolean;
+  goalSpaceError?: string | null;
+  goalSpaceSpaces: Array<{
+    spaceId: string;
+    displayName: string;
+    latestVersion?: string;
+  }>;
+  selectedGoalSpaceIds: string[];
+  activeGoalSpaceId: string | null;
+  onConnectGoalSpace: () => void;
+  onDisconnectGoalSpace: () => void;
+  onRefreshGoalSpaces: () => void;
+  onToggleGoalSpaceId: (spaceId: string) => void;
+  onSetActiveGoalSpaceId: (spaceId: string) => void;
   list: ConnectedCaseSummaryDto[];
   selectedId: string | null;
   outline: ConnectedCaseOutlineDto | null;
@@ -74,9 +115,15 @@ type Props = {
   /** 当前打开的运行报告 */
   activeLibraryReport?: LibraryRunReportDto | null;
   libraryReportHtmlUrl?: string | null;
+  /** Session 自包含产物目录本机路径 */
+  libraryReportArtifactsPath?: string | null;
   libraryReportWritingBack?: boolean;
   /** 依次运行中 */
   librarySequentialRunning?: boolean;
+  /** 当前 Run Session */
+  activeRunSession?: LibraryRunSessionDto | null;
+  /** Run Session 历史列表 */
+  libraryRunSessions?: LibraryRunSessionSummaryItemDto[];
   onConnect: () => void;
   onDisconnect: () => void;
   onRefresh: () => void;
@@ -90,6 +137,16 @@ type Props = {
    * 依次运行选中用例；未传 / 空数组时跑全部。
    */
   onRunLibrarySequentially?: (caseIds?: string[]) => void;
+  onPauseLibraryRunSession?: () => void;
+  onResumeLibraryRunSession?: (
+    sessionId?: string,
+    fromCaseId?: string | null,
+  ) => void;
+  onTerminateLibraryRunSession?: () => void;
+  /** 点击失败徽章 ✗：将该用例恢复为待跑 */
+  onResetSessionCaseToPending?: (caseId: string) => void;
+  onSelectLibraryRunSession?: (sessionId: string | null) => void;
+  onRefreshRunSessions?: () => void;
   /**
    * 依次编译选中用例；未传 / 空数组时编译全部。
    */
@@ -130,6 +187,33 @@ export function CaseLibraryPanel(props: Props) {
   const selectedTitle =
     props.outline?.title ?? props.detail?.title ?? props.selectedId;
   const reports = props.libraryReports ?? [];
+  const sessions = props.libraryRunSessions ?? [];
+  const activeSession = props.activeRunSession ?? null;
+  const sessionCaseStatus = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of activeSession?.cases ?? []) {
+      map.set(c.caseId, c.status);
+    }
+    return map;
+  }, [activeSession]);
+  const sessionPaused = activeSession?.status === 'paused';
+  const selectedInSession =
+    !!props.selectedId &&
+    !!activeSession?.cases.some((c) => c.caseId === props.selectedId);
+  const hasRunnableCase =
+    !!activeSession?.cases.some(
+      (c) => c.status === 'pending' || c.status === 'interrupted',
+    );
+  const canResumeSession =
+    !!activeSession &&
+    (sessionPaused ||
+      (activeSession.status === 'running' &&
+        props.librarySequentialRunning !== true)) &&
+    (hasRunnableCase || selectedInSession);
+  const canTerminateSession =
+    !!activeSession &&
+    (activeSession.status === 'running' ||
+      activeSession.status === 'paused');
 
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   /** 仅影响运行/编译顺序；caseId 不变，回写仍按原始用例关联 */
@@ -138,6 +222,9 @@ export function CaseLibraryPanel(props: Props) {
   const [reorderSaving, setReorderSaving] = useState(false);
   const busy =
     props.loading || props.agentLoading === true || reorderSaving;
+  /** Agent 执行中仍允许编辑 Instruction（与运行互不阻塞） */
+  const instructionListBusy =
+    (props.loading && props.agentLoading !== true) || reorderSaving;
   const dragRef = useRef<{
     caseId: string;
     pointerId: number;
@@ -351,47 +438,147 @@ export function CaseLibraryPanel(props: Props) {
 
   return (
     <section className="omc-section omc-case-library omc-case-library-stack">
-      {/* 1. 标题 + 连接器 */}
+      {/* 1. 连接器（同一行紧凑） */}
       <header className="omc-case-library-header">
-        <h3>业务用例库</h3>
-        <div className="omc-connector-row">
-          <label className="omc-field">
-            <span>用例库地址</span>
-            <input
-              type="url"
-              value={props.libraryUrl}
-              onChange={(e) => props.onLibraryUrlChange(e.target.value)}
-              placeholder="http://127.0.0.1:4103"
-              disabled={busy || connected}
-            />
-          </label>
-          <div className="omc-actions" style={{ marginLeft: 0 }}>
-            <button
-              type="button"
-              className="omc-btn primary"
-              disabled={busy || connected || !props.libraryUrl.trim()}
-              onClick={() => void props.onConnect()}
-            >
-              连接
-            </button>
-            <button
-              type="button"
-              className="omc-btn"
-              disabled={busy || !connected}
-              onClick={() => void props.onDisconnect()}
-            >
-              断开
-            </button>
-            <button
-              type="button"
-              className="omc-btn"
-              disabled={busy || !connected}
-              onClick={() => void props.onRefresh()}
-            >
-              刷新列表
-            </button>
+        <div className="omc-case-library-connector">
+          <div className="omc-connector-row">
+            <label className="omc-field">
+              <span>用例库地址</span>
+              <input
+                type="url"
+                value={props.libraryUrl}
+                onChange={(e) => props.onLibraryUrlChange(e.target.value)}
+                placeholder="http://127.0.0.1:4103"
+                disabled={busy || connected}
+              />
+            </label>
+            <div className="omc-actions">
+              <button
+                type="button"
+                className="omc-btn primary"
+                disabled={busy || connected || !props.libraryUrl.trim()}
+                onClick={() => void props.onConnect()}
+              >
+                连接
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={busy || !connected}
+                onClick={() => void props.onDisconnect()}
+              >
+                断开
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={busy || !connected}
+                onClick={() => void props.onRefresh()}
+              >
+                刷新列表
+              </button>
+            </div>
           </div>
         </div>
+      </header>
+
+      <header className="omc-case-library-header omc-gs-bind-header">
+        <div className="omc-case-library-connector">
+          <div className="omc-connector-row">
+            <label className="omc-field">
+              <span>Goal Space 地址</span>
+              <input
+                type="url"
+                value={props.goalSpaceUrl}
+                onChange={(e) => props.onGoalSpaceUrlChange(e.target.value)}
+                placeholder="http://127.0.0.1:4104"
+                disabled={busy || props.goalSpaceBusy || props.goalSpaceConnected}
+              />
+            </label>
+            <div className="omc-actions">
+              <button
+                type="button"
+                className="omc-btn primary"
+                disabled={
+                  busy ||
+                  props.goalSpaceBusy ||
+                  props.goalSpaceConnected ||
+                  !props.goalSpaceUrl.trim()
+                }
+                onClick={() => void props.onConnectGoalSpace()}
+              >
+                连接
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={busy || props.goalSpaceBusy || !props.goalSpaceConnected}
+                onClick={() => void props.onDisconnectGoalSpace()}
+              >
+                断开
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={busy || props.goalSpaceBusy || !props.goalSpaceConnected}
+                onClick={() => void props.onRefreshGoalSpaces()}
+              >
+                刷新 spaces
+              </button>
+            </div>
+          </div>
+        </div>
+        {props.goalSpaceError && (
+          <div className="omc-error">{props.goalSpaceError}</div>
+        )}
+        {props.goalSpaceConnected && (
+          <div className="omc-gs-space-picker">
+            <p className="omc-muted">
+              勾选 Agent 可检索的 space（按需 ContextPack，非整图灌入）。采样主
+              space 点右侧「采样」。
+            </p>
+            {props.goalSpaceSpaces.length === 0 ? (
+              <p className="omc-muted">尚无 space，请先在「目标采样」提交版本</p>
+            ) : (
+              <ul className="omc-gs-space-list">
+                {props.goalSpaceSpaces.map((s) => {
+                  const checked = props.selectedGoalSpaceIds.includes(s.spaceId);
+                  const isActive = props.activeGoalSpaceId === s.spaceId;
+                  return (
+                    <li key={s.spaceId} className="omc-gs-space-row">
+                      <label className="omc-gs-space-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => props.onToggleGoalSpaceId(s.spaceId)}
+                        />
+                        <span>
+                          <strong>{s.displayName || s.spaceId}</strong>
+                          <code className="omc-muted"> {s.spaceId}</code>
+                          {s.latestVersion ? (
+                            <span className="omc-muted">
+                              {' '}
+                              · latest {s.latestVersion}
+                            </span>
+                          ) : null}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        className={`omc-btn link${isActive ? ' omc-gs-space-active' : ''}`}
+                        disabled={!checked}
+                        title="设为采样主 space"
+                        onClick={() => props.onSetActiveGoalSpaceId(s.spaceId)}
+                      >
+                        {isActive ? '采样中' : '采样'}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
       </header>
 
       {connected && (
@@ -444,52 +631,126 @@ export function CaseLibraryPanel(props: Props) {
                   </button>
                 )}
                 {props.onRunLibrarySequentially && (
-                  <button
-                    type="button"
-                    className="omc-btn primary omc-library-run-all-btn"
-                    disabled={
-                      busy ||
-                      props.librarySequentialRunning ||
-                      targetCount === 0
-                    }
-                    title={
-                      checkedCount > 0
-                        ? `依次运行已选 ${checkedCount} 条并生成报告`
-                        : '未勾选：依次运行全部用例并生成报告'
-                    }
-                    onClick={() =>
-                      void props.onRunLibrarySequentially?.(targetIds)
-                    }
-                  >
-                    <PlayCircleOutlined />
-                    {props.librarySequentialRunning ? '运行中…' : '开始'}
-                  </button>
-                )}
-                <label className="omc-library-report-select">
-                  <span className="omc-muted">运行报告</span>
-                  <select
-                    value={props.activeLibraryReport?.reportId ?? ''}
-                    disabled={busy && !props.activeLibraryReport}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      if (!id) {
-                        props.onCloseLibraryReport?.();
-                        return;
+                  <>
+                    <button
+                      type="button"
+                      className="omc-btn primary omc-library-run-all-btn"
+                      disabled={
+                        busy ||
+                        props.librarySequentialRunning ||
+                        targetCount === 0
                       }
-                      void props.onOpenLibraryReport?.(id);
-                    }}
-                    onFocus={() => void props.onRefreshLibraryReports?.()}
-                  >
-                    <option value="">选择报告…</option>
-                    {reports.map((r) => (
-                      <option key={r.reportId} value={r.reportId}>
-                        {new Date(r.createdAt).toLocaleString()} ·{' '}
-                        {r.summary.passed}/{r.summary.total} 通过
-                        {r.writtenBackAt ? ' · 已回写' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                      title={
+                        checkedCount > 0
+                          ? `依次运行已选 ${checkedCount} 条并生成报告`
+                          : '未勾选：依次运行全部用例并生成报告'
+                      }
+                      onClick={() =>
+                        void props.onRunLibrarySequentially?.(targetIds)
+                      }
+                    >
+                      <PlayCircleOutlined />
+                      {props.librarySequentialRunning ? '运行中…' : '开始'}
+                    </button>
+                    {props.librarySequentialRunning &&
+                      props.onPauseLibraryRunSession && (
+                        <button
+                          type="button"
+                          className="omc-btn"
+                          disabled={busy && !props.librarySequentialRunning}
+                          title="暂停：停止当前 Agent，从下一未跑 case 继续"
+                          onClick={() =>
+                            void props.onPauseLibraryRunSession?.()
+                          }
+                        >
+                          暂停
+                        </button>
+                      )}
+                    {canResumeSession &&
+                      !props.librarySequentialRunning &&
+                      props.onResumeLibraryRunSession && (
+                        <button
+                          type="button"
+                          className="omc-btn primary"
+                          disabled={busy}
+                          title={
+                            selectedInSession
+                              ? '从当前选中用例起跑（含已成功/失败会重跑）；其后仍跳过已通过/失败'
+                              : '从第一个待跑 case 继续'
+                          }
+                          onClick={() =>
+                            void props.onResumeLibraryRunSession?.(
+                              activeSession?.sessionId,
+                              selectedInSession ? props.selectedId : null,
+                            )
+                          }
+                        >
+                          继续
+                        </button>
+                      )}
+                    {canTerminateSession &&
+                      props.onTerminateLibraryRunSession && (
+                        <button
+                          type="button"
+                          className="omc-btn"
+                          title="终止 Session，不可继续"
+                          onClick={() =>
+                            void props.onTerminateLibraryRunSession?.()
+                          }
+                        >
+                          终止
+                        </button>
+                      )}
+                  </>
+                )}
+                <div className="omc-library-selects-row">
+                  <label className="omc-library-report-select">
+                    <span className="omc-muted">Session</span>
+                    <select
+                      value={activeSession?.sessionId ?? ''}
+                      disabled={busy && props.librarySequentialRunning}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        void props.onSelectLibraryRunSession?.(id || null);
+                      }}
+                      onFocus={() => void props.onRefreshRunSessions?.()}
+                    >
+                      <option value="">选择 Session…</option>
+                      {sessions.map((s) => (
+                        <option key={s.sessionId} value={s.sessionId}>
+                          {new Date(s.createdAt).toLocaleString()} ·{' '}
+                          {SESSION_STATUS_LABEL[s.status]} ·{' '}
+                          {s.summary.passed}/{s.summary.total}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="omc-library-report-select">
+                    <span className="omc-muted">运行报告</span>
+                    <select
+                      value={props.activeLibraryReport?.reportId ?? ''}
+                      disabled={busy && !props.activeLibraryReport}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        if (!id) {
+                          props.onCloseLibraryReport?.();
+                          return;
+                        }
+                        void props.onOpenLibraryReport?.(id);
+                      }}
+                      onFocus={() => void props.onRefreshLibraryReports?.()}
+                    >
+                      <option value="">选择报告…</option>
+                      {reports.map((r) => (
+                        <option key={r.reportId} value={r.reportId}>
+                          {new Date(r.createdAt).toLocaleString()} ·{' '}
+                          {r.summary.passed}/{r.summary.total} 通过
+                          {r.writtenBackAt ? ' · 已回写' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               </div>
             </header>
 
@@ -497,6 +758,7 @@ export function CaseLibraryPanel(props: Props) {
               <LibraryRunReportView
                 report={props.activeLibraryReport}
                 htmlUrl={props.libraryReportHtmlUrl}
+                artifactsPath={props.libraryReportArtifactsPath}
                 writingBack={props.libraryReportWritingBack}
                 onClose={() => props.onCloseLibraryReport?.()}
                 onWriteback={() => void props.onWritebackLibraryReport?.()}
@@ -572,6 +834,42 @@ export function CaseLibraryPanel(props: Props) {
                           >
                             <div className="omc-instruction-item-head">
                               <strong>{item.title}</strong>
+                              {(() => {
+                                const st = sessionCaseStatus.get(item.caseId);
+                                if (!st) return null;
+                                const badge =
+                                  CASE_SESSION_BADGE[st] ??
+                                  CASE_SESSION_BADGE.pending;
+                                const canResetFailed =
+                                  st === 'failed' &&
+                                  Boolean(props.onResetSessionCaseToPending);
+                                if (canResetFailed) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      className={`omc-phase-badge omc-library-session-badge omc-library-session-badge-reset ${badge.className}`}
+                                      title="点击恢复为待跑"
+                                      disabled={props.librarySequentialRunning}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void props.onResetSessionCaseToPending?.(
+                                          item.caseId,
+                                        );
+                                      }}
+                                    >
+                                      {badge.label}
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  <span
+                                    className={`omc-phase-badge omc-library-session-badge ${badge.className}`}
+                                    title={`Session: ${st}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                );
+                              })()}
                               <span
                                 className={`omc-phase-badge phase-${
                                   item.hasCompiled ? 'completed' : 'idle'
@@ -687,7 +985,7 @@ export function CaseLibraryPanel(props: Props) {
                       type="button"
                       className="omc-btn"
                       disabled={
-                        props.loading ||
+                        instructionListBusy ||
                         props.autoSaving === true ||
                         !props.selectedId
                       }
@@ -754,7 +1052,7 @@ export function CaseLibraryPanel(props: Props) {
               <InstructionFormattedList
                 instructions={props.instructions}
                 selectedTitle={selectedTitle}
-                loading={busy}
+                loading={instructionListBusy}
                 activeInstructionId={props.activeInstructionId}
                 onRunInstruction={props.onRunInstruction}
                 onUpdateInstruction={props.onUpdateInstruction}
