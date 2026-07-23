@@ -8,6 +8,7 @@ import {
 import { useOrchestrator } from './hooks/useOrchestrator';
 import { BrainControlPanel } from './panels/shell';
 import { DevicePreviewPanel, PlaygroundChatPanel } from './panels/device';
+import type { GuidedCaptureApi } from './panels/goal-space/useGuidedCapture';
 import './console.css';
 
 const PREVIEW_MIN = 200;
@@ -22,25 +23,33 @@ export function ConsoleApp() {
   const startX = useRef(0);
   const startPreview = useRef(0);
   const startChat = useRef(0);
+  const guidedApiRef = useRef<GuidedCaptureApi | null>(null);
 
-  const onMouseMove = useCallback((e: MouseEvent) => {
-    if (!drag.current) return;
-    const dx = e.clientX - startX.current;
-    const maxX = window.innerWidth;
-    if (drag.current === 'preview') {
-      const next = Math.min(
-        maxX - chatWidth - CONTROL_MIN - 16,
-        Math.max(PREVIEW_MIN, startPreview.current + dx),
-      );
-      setPreviewWidth(next);
-    } else {
-      const next = Math.min(
-        maxX - previewWidth - CONTROL_MIN - 16,
-        Math.max(CHAT_MIN, startChat.current + dx),
-      );
-      setChatWidth(next);
-    }
-  }, [chatWidth, previewWidth]);
+  const onGuidedApiChange = useCallback((api: GuidedCaptureApi | null) => {
+    guidedApiRef.current = api;
+  }, []);
+
+  const onMouseMove = useCallback(
+    (e: MouseEvent) => {
+      if (!drag.current) return;
+      const dx = e.clientX - startX.current;
+      const maxX = window.innerWidth;
+      if (drag.current === 'preview') {
+        const next = Math.min(
+          maxX - chatWidth - CONTROL_MIN - 16,
+          Math.max(PREVIEW_MIN, startPreview.current + dx),
+        );
+        setPreviewWidth(next);
+      } else {
+        const next = Math.min(
+          maxX - previewWidth - CONTROL_MIN - 16,
+          Math.max(CHAT_MIN, startChat.current + dx),
+        );
+        setChatWidth(next);
+      }
+    },
+    [chatWidth, previewWidth],
+  );
 
   const onMouseUp = useCallback(() => {
     drag.current = null;
@@ -104,6 +113,7 @@ export function ConsoleApp() {
           onPlaygroundExternalRunConsumed={
             orchestrator.clearPlaygroundExternalRun
           }
+          guidedCaptureRef={guidedApiRef}
         />
       </div>
 
@@ -116,7 +126,10 @@ export function ConsoleApp() {
       />
 
       <main className="omc-main omc-col-control">
-        <BrainControlPanel {...orchestrator} />
+        <BrainControlPanel
+          {...orchestrator}
+          onGuidedApiChange={onGuidedApiChange}
+        />
       </main>
     </div>
   );

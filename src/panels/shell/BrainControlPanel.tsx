@@ -1,32 +1,38 @@
 import type { useOrchestrator } from '../../hooks/useOrchestrator';
-import { AgentVizPanel } from '../agent';
 import { CaseVizPanel } from '../case/CaseVizPanel';
+import { GoalSpacePanel } from '../goal-space';
+import type { GuidedCaptureApi } from '../goal-space/useGuidedCapture';
 import { RightPanelViewToggle } from './RightPanelViewToggle';
 
 type Orchestrator = ReturnType<typeof useOrchestrator>;
 
-export function BrainControlPanel(props: Orchestrator) {
+type Props = Orchestrator & {
+  onGuidedApiChange?: (api: GuidedCaptureApi | null) => void;
+};
+
+export function BrainControlPanel({
+  onGuidedApiChange,
+  ...orchestrator
+}: Props) {
   const {
     rightPanelView,
     setRightPanelView,
     caseOk,
-    agentOk,
     refreshHealth,
     refreshCases,
-  } = props;
+  } = orchestrator;
 
-  const isCase = rightPanelView === 'case';
-  const connected = isCase ? caseOk : agentOk;
-  const portLabel = isCase ? ':4102' : ':4100';
-  const serviceLabel = isCase ? 'Case' : 'Agent';
+  const isGoal = rightPanelView === 'goal';
+  const title = isGoal ? '目标采样' : '用例面板';
+  const connected = isGoal ? true : caseOk;
+  const portLabel = isGoal ? ':4104' : ':4102';
+  const serviceLabel = isGoal ? 'GoalSpace' : 'Case';
 
   return (
     <div className="omc-panel">
       <div className="omc-panel-top">
         <div className="omc-panel-heading">
-          <h2 className="omc-panel-title">
-            {isCase ? '用例面板' : 'Agent 面板'}
-          </h2>
+          <h2 className="omc-panel-title">{title}</h2>
           <div
             className="omc-panel-conn omc-executor-status"
             data-ok={connected}
@@ -55,7 +61,11 @@ export function BrainControlPanel(props: Orchestrator) {
         />
       </div>
 
-      {isCase ? <CaseVizPanel {...props} /> : <AgentVizPanel {...props} />}
+      {isGoal ? (
+        <GoalSpacePanel onGuidedApiChange={onGuidedApiChange} />
+      ) : (
+        <CaseVizPanel {...orchestrator} />
+      )}
     </div>
   );
 }

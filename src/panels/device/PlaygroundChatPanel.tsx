@@ -7,7 +7,15 @@ import type {
 import { PlaygroundSDK } from '@midscene/playground';
 import { UniversalPlayground } from '@midscene/visualizer';
 import { ConfigProvider, theme } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
+import type { GuidedCaptureApi } from '../goal-space/useGuidedCapture';
 
 interface OrchestrateLogItem {
   id: string;
@@ -37,6 +45,8 @@ interface Props {
   /** Agent act_nl → UniversalPlayground externalRunRequest */
   playgroundExternalRun?: PlaygroundExternalRun | null;
   onPlaygroundExternalRunConsumed?: () => void;
+  /** Goal Space GuidedCapture：Playground aiAct 后自动生长图 */
+  guidedCaptureRef?: MutableRefObject<GuidedCaptureApi | null>;
 }
 
 function FoldableText({
@@ -91,6 +101,33 @@ function summarizePlaygroundResult(raw: unknown): string | null {
   return null;
 }
 
+function extractActPrompt(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (value && typeof value === 'object') {
+    const v = value as Record<string, unknown>;
+    if (typeof v.prompt === 'string' && v.prompt.trim()) return v.prompt.trim();
+    if (typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+    if (v.value && typeof v.value === 'object') {
+      const inner = v.value as Record<string, unknown>;
+      if (typeof inner.prompt === 'string' && inner.prompt.trim()) {
+        return inner.prompt.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function isGuidedActAction(actionType: string, value?: unknown): boolean {
+  const types = [actionType];
+  if (value && typeof value === 'object' && 'type' in value) {
+    types.push(String((value as { type?: unknown }).type ?? ''));
+  }
+  return types.some((raw) => {
+    const t = raw.toLowerCase().replace(/[_-]/g, '');
+    return t === 'aiact' || t === 'act' || t === 'aiaction';
+  });
+}
+
 /**
  * 对话列：直接控机（UniversalPlayground）与编排/Agent SSE 流同时显示。
  */
@@ -107,6 +144,7 @@ export function PlaygroundChatPanel({
   onClearAgentChat,
   playgroundExternalRun = null,
   onPlaygroundExternalRunConsumed,
+  guidedCaptureRef,
 }: Props) {
   const [ready, setReady] = useState(false);
   const [orchestratePrompt, setOrchestratePrompt] = useState('');
@@ -134,48 +172,53 @@ export function PlaygroundChatPanel({
     sdk.executeAction = async (actionType, value, options) => {
       const agentRunId = pendingAgentRunIdRef.current;
       const startedAt = Date.now();
+      // 每次执行时读最新 ref，避免 SDK 闭包过期
+      const guided = guidedCaptureRef?.current ?? null;
+      const actLike = isGuidedActAction(String(actionType), value);
+      const actionText = extractActPrompt(value);
+      const fromKeyframeId = guided?.peekFromId?.() ?? null;
+
+      if (actLike && !guided?.enabled) {
+        console.warn(
+          '[playground] guided skip: Goal Space 会话未就绪（请在目标采样页开启会话并标记关键帧）',
+          {
+            actionType,
+            guidedPresent: Boolean(guided),
+            enabled: guided?.enabled,
+          },
+        );
+      }
+
       console.log('[playground] executeAction', {
         actionType,
-        value,
-        options,
+        prompt: actionText,
         agentRunId,
+        guidedEnabled: guided?.enabled,
+        fromKeyframeId,
       });
       try {
         const result = await originalExecute(actionType, value, options);
+        const errVal =
+          result &&
+          typeof result === 'object' &&
+          result !== null &&
+          'error' in result
+            ? (result as { error?: unknown }).error
+            : undefined;
+        const hasError = Boolean(
+          errVal != null && errVal !== '' && errVal !== false,
+        );
         console.log('[playground] executeAction result', {
           actionType,
-          ok: !(
-            result &&
-            typeof result === 'object' &&
-            result !== null &&
-            'error' in result &&
-            (result as { error?: unknown }).error
-          ),
-          resultSummary:
-            result && typeof result === 'object'
-              ? {
-                  error:
-                    'error' in result
-                      ? (result as { error?: unknown }).error
-                      : undefined,
-                  keys: Object.keys(result as object).slice(0, 20),
-                }
-              : result,
+          ok: !hasError,
         });
         if (agentRunId) {
           pendingAgentRunIdRef.current = null;
-          const err =
-            result &&
-            typeof result === 'object' &&
-            result !== null &&
-            'error' in result
-              ? (result as { error?: unknown }).error
-              : undefined;
           const errorText =
-            typeof err === 'string'
-              ? err
-              : err
-                ? String(err)
+            typeof errVal === 'string'
+              ? errVal
+              : errVal
+                ? String(errVal)
                 : undefined;
           await agentClient
             .completePlaygroundRun(agentRunId, {
@@ -185,6 +228,24 @@ export function PlaygroundChatPanel({
               error: errorText,
             })
             .catch(() => undefined);
+        }
+        const guidedAfter = guidedCaptureRef?.current ?? guided;
+        if (actLike && actionText && guidedAfter?.enabled) {
+          const reconcile = await guidedAfter
+            .afterAiAct({
+              actionText,
+              midsceneOk: !hasError,
+              fromKeyframeId: fromKeyframeId || guidedAfter.peekFromId(),
+            })
+            .catch((e) => {
+              console.error('[playground] guided afterAiAct error', e);
+              return null;
+            });
+          console.log('[playground] guided reconcile', reconcile?.decision);
+        } else if (actLike && actionText) {
+          console.warn('[playground] guided not run after act', {
+            enabled: guidedAfter?.enabled,
+          });
         }
         return result;
       } catch (error) {
@@ -198,11 +259,21 @@ export function PlaygroundChatPanel({
             })
             .catch(() => undefined);
         }
+        const guidedAfter = guidedCaptureRef?.current ?? guided;
+        if (actLike && actionText && guidedAfter?.enabled) {
+          await guidedAfter
+            .afterAiAct({
+              actionText,
+              midsceneOk: false,
+              fromKeyframeId,
+            })
+            .catch(() => undefined);
+        }
         throw error;
       }
     };
     return sdk;
-  }, [playgroundUrl]);
+  }, [playgroundUrl, guidedCaptureRef]);
 
   useEffect(() => {
     if (!playgroundExternalRun?.id || !playgroundExternalRun.command) return;

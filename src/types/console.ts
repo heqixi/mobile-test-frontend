@@ -387,7 +387,7 @@ export interface ConnectorStatusDto {
   source: { sourceId: string; displayName: string } | null;
 }
 
-/** 单条 Instruction 在 Agent 面板上的运行态 */
+/** 单条 Instruction 的 Agent 运行态 */
 export type AgentInstructionRunStatus =
   | 'idle'
   | 'running'

@@ -1,4 +1,4 @@
-export type RightPanelView = 'case' | 'agent';
+export type RightPanelView = 'case' | 'goal';
 
 interface Props {
   view: RightPanelView;
@@ -21,12 +21,12 @@ export function RightPanelViewToggle({ view, onChange }: Props) {
       <button
         type="button"
         role="tab"
-        aria-selected={view === 'agent'}
+        aria-selected={view === 'goal'}
         className="omc-view-toggle-btn"
-        data-active={view === 'agent'}
-        onClick={() => onChange('agent')}
+        data-active={view === 'goal'}
+        onClick={() => onChange('goal')}
       >
-        Agent 面板
+        采样
       </button>
     </div>
   );
