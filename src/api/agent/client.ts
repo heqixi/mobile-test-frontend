@@ -37,22 +37,43 @@ export const agentClient = {
   /**
    * POST /api/agent/instructions/run
    * @param streamId 可选；与 SSE ?streamId= 对齐过滤
+   * @param goalSpaceBind 可选；本轮 Agent 按需检索的 space scope（不塞全图）
    */
   runInstruction: async (
     instruction: InstructionDto,
-    options?: { streamId?: string },
+    options?: {
+      streamId?: string;
+      goalSpaceBind?: { baseUrl: string; spaceIds: string[] } | null;
+    },
   ) => {
     return agent<InstructionResultDto>('/api/agent/instructions/run', {
       method: 'POST',
       body: JSON.stringify({
         ...instruction,
         streamId: options?.streamId,
+        goalSpaceBind: options?.goalSpaceBind,
         metadata: {
           ...(instruction.metadata ?? {}),
           ...(options?.streamId ? { streamId: options.streamId } : {}),
         },
       }),
     });
+  },
+
+  /**
+   * POST /api/agent/goal-space/bind — 会话级检索 scope（按需 ContextPack）
+   * 传 null 清除绑定。
+   */
+  bindGoalSpace: async (
+    bind: { baseUrl: string; spaceIds: string[] } | null,
+  ) => {
+    return agent<{ ok: boolean; bound: boolean }>(
+      '/api/agent/goal-space/bind',
+      {
+        method: 'POST',
+        body: JSON.stringify(bind ?? { clear: true }),
+      },
+    );
   },
 
   /**
