@@ -45,17 +45,36 @@ export type KeyframeNoteDto = {
   updatedAt?: string;
 };
 
+export type SpaceGroupDto = {
+  id: string;
+  label: string;
+  aliases?: string[];
+  color?: string;
+};
+
+export type SpaceStateDto = {
+  id: string;
+  groupId: string;
+  label: string;
+  aliases?: string[];
+  discriminators?: string[];
+};
+
 export type GoalSpaceSessionDto = {
   sessionId: string;
   spaceId: string;
   status: string;
   cursorKeyframeId?: string;
+  groups?: SpaceGroupDto[];
+  states?: SpaceStateDto[];
   keyframes: Array<{
     keyframeId: string;
     screenName: string;
     caption: string;
     notes?: KeyframeNoteDto[];
     tags?: string[];
+    groupId?: string;
+    stateId?: string;
     screenshot?: { uri: string; kind?: string; mimeType?: string };
     createdAt?: string;
     updatedAt?: string;
@@ -112,6 +131,8 @@ export type GoalSpaceVersionMetaDto = {
 
 export type GoalSpaceGraphDto = {
   ref: { spaceId: string; version: string };
+  groups?: SpaceGroupDto[];
+  states?: SpaceStateDto[];
   keyframes: GoalSpaceSessionDto['keyframes'];
   transitions: GoalSpaceSessionDto['transitions'];
 };
@@ -180,6 +201,8 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         screenshotBase64?: string;
         widgets?: Array<{ name: string; description?: string }>;
         tags?: string[];
+        groupId?: string;
+        stateId?: string;
       },
     ) =>
       request<{
@@ -188,6 +211,8 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         caption: string;
         notes?: KeyframeNoteDto[];
         tags?: string[];
+        groupId?: string;
+        stateId?: string;
         screenshot?: { uri: string };
       }>(
         baseUrl,
@@ -203,6 +228,8 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         caption?: string;
         tags?: string[];
         screenshotBase64?: string;
+        groupId?: string;
+        stateId?: string;
       },
     ) =>
       request(
@@ -210,6 +237,16 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         'PATCH',
         `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/keyframes/${encodeURIComponent(keyframeId)}`,
         patch,
+      ),
+    upsertGroup: (
+      sessionId: string,
+      input: { id?: string; label: string; aliases?: string[]; color?: string },
+    ) =>
+      request<SpaceGroupDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/groups`,
+        input,
       ),
     deleteKeyframe: (sessionId: string, keyframeId: string) =>
       request<GoalSpaceSessionDto>(
@@ -344,6 +381,86 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         baseUrl,
         'GET',
         `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/graph`,
+      ),
+    createVersionGroup: (
+      spaceId: string,
+      version: string,
+      input: { id?: string; label: string; aliases?: string[]; color?: string },
+    ) =>
+      request<{ group: SpaceGroupDto; graph: GoalSpaceGraphDto }>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/groups`,
+        input,
+      ),
+    createVersionKeyframe: (
+      spaceId: string,
+      version: string,
+      input: {
+        screenName: string;
+        caption?: string;
+        groupId?: string;
+        tags?: string[];
+        parentKeyframeId?: string;
+        edgeAction?: string;
+      },
+    ) =>
+      request<{
+        keyframe: GoalSpaceSessionDto['keyframes'][number];
+        graph: GoalSpaceGraphDto;
+      }>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/keyframes`,
+        input,
+      ),
+    updateVersionKeyframe: (
+      spaceId: string,
+      version: string,
+      keyframeId: string,
+      patch: {
+        screenName?: string;
+        caption?: string;
+        tags?: string[];
+        groupId?: string;
+        notes?: KeyframeNoteDto[];
+      },
+    ) =>
+      request<GoalSpaceSessionDto['keyframes'][number]>(
+        baseUrl,
+        'PATCH',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/keyframes/${encodeURIComponent(keyframeId)}`,
+        patch,
+      ),
+    createVersionTransition: (
+      spaceId: string,
+      version: string,
+      input: {
+        fromKeyframeId: string;
+        toKeyframeId: string;
+        action?: string;
+      },
+    ) =>
+      request<{
+        transition: GoalSpaceSessionDto['transitions'][number];
+        graph: GoalSpaceGraphDto;
+      }>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/transitions`,
+        input,
+      ),
+    updateVersionTransition: (
+      spaceId: string,
+      version: string,
+      transitionId: string,
+      patch: { action?: string },
+    ) =>
+      request<GoalSpaceSessionDto['transitions'][number]>(
+        baseUrl,
+        'PATCH',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/versions/${encodeURIComponent(version)}/transitions/${encodeURIComponent(transitionId)}`,
+        patch,
       ),
     versionKeyframeScreenshotUrl: (
       spaceId: string,
