@@ -18,6 +18,9 @@ export type GraphKeyframeNodeData = {
   matchScore?: number;
   groupId?: string;
   stateId?: string;
+  /** 手动图钉锚定 */
+  pinned?: boolean;
+  onTogglePin?: (keyframeId: string) => void;
 };
 
 export type GraphTransitionEdgeData = {
@@ -81,6 +84,8 @@ export type GraphHighlight = {
   cursorId: string | null;
   selectedId: string | null;
   liveScore?: number | null;
+  pinnedId?: string | null;
+  onTogglePin?: (keyframeId: string) => void;
 };
 
 /** 会话草稿或已发布版本图的最小投影输入 */
@@ -168,6 +173,8 @@ export function useGraphProjection(
             roles,
             groupId: kf.groupId,
             stateId: kf.stateId,
+            pinned: highlight.pinnedId === kf.keyframeId,
+            onTogglePin: highlight.onTogglePin,
             matchScore:
               highlight.liveId === kf.keyframeId
                 ? (highlight.liveScore ?? undefined)
@@ -210,7 +217,11 @@ export function useGraphProjection(
 
     const nodes = layoutWithDagre(rawNodes, edges);
     const focusKeyframeId =
-      highlight.liveId ?? highlight.cursorId ?? highlight.selectedId ?? null;
+      highlight.pinnedId ??
+      highlight.liveId ??
+      highlight.cursorId ??
+      highlight.selectedId ??
+      null;
 
     return { nodes, edges, focusKeyframeId };
   }, [source, highlight, resolveScreenshotUrl]);
