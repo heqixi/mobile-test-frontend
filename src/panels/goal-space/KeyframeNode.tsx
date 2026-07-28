@@ -15,10 +15,27 @@ function KeyframeNodeInner(props: NodeProps) {
   const role = roleClass(data.roles);
   /** 截图宽高比；加载后贴合真实比例，避免 contain 黑边 */
   const [shotAspect, setShotAspect] = useState<number | null>(null);
+  const pinned = Boolean(data.pinned);
 
   return (
-    <div className="omc-gs-node" data-role={role}>
+    <div className="omc-gs-node" data-role={role} data-pinned={pinned || undefined}>
       <Handle type="target" position={Position.Left} className="omc-gs-handle" />
+      {data.onTogglePin && (
+        <button
+          type="button"
+          className="omc-gs-node-pin"
+          data-active={pinned || undefined}
+          title={pinned ? '取消图钉锚定（恢复自动定屏）' : '图钉锚定：固定 cursor，停止自动识别'}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            data.onTogglePin?.(data.keyframeId);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          📌
+        </button>
+      )}
       <div
         className="omc-gs-node-shot"
         style={shotAspect != null ? { aspectRatio: String(shotAspect) } : undefined}
@@ -41,12 +58,15 @@ function KeyframeNodeInner(props: NodeProps) {
         <div className="omc-gs-node-title" title={data.screenName}>
           {data.screenName || '未命名'}
         </div>
-        {data.roles.includes('live') && (
+        {pinned && <span className="omc-gs-node-badge pin">图钉</span>}
+        {data.roles.includes('live') && !pinned && (
           <span className="omc-gs-node-badge">LIVE</span>
         )}
-        {data.roles.includes('cursor') && !data.roles.includes('live') && (
-          <span className="omc-gs-node-badge cursor">游标</span>
-        )}
+        {data.roles.includes('cursor') &&
+          !data.roles.includes('live') &&
+          !pinned && (
+            <span className="omc-gs-node-badge cursor">游标</span>
+          )}
         {typeof data.matchScore === 'number' && (
           <span className="omc-gs-node-score">
             {(data.matchScore * 100).toFixed(0)}%

@@ -2811,6 +2811,45 @@ button.omc-library-session-badge-reset:disabled {
   background: #fff;
   overflow: hidden;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  position: relative;
+}
+
+.omc-gs-node[data-pinned] {
+  border-color: #b45309;
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.28);
+}
+
+.omc-gs-node-pin {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+}
+
+.omc-gs-node-pin:hover,
+.omc-gs-node-pin[data-active] {
+  opacity: 1;
+  background: rgba(180, 83, 9, 0.92);
+  border-color: #fbbf24;
+}
+
+.omc-gs-node-badge.pin {
+  background: #b45309;
+  color: #fff;
 }
 
 .omc-gs-node[data-role='live'] {
