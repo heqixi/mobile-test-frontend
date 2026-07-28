@@ -61,6 +61,43 @@ export const agentClient = {
   },
 
   /**
+   * POST /api/agent/instructions/run-gated
+   * Gate → 可选 Recover Episode → Main；返回更新后的 Runtime Trail。
+   */
+  runInstructionGated: async (
+    instruction: InstructionDto,
+    options?: {
+      streamId?: string;
+      goalSpaceBind?: { baseUrl: string; spaceIds: string[] } | null;
+      runtimeTrail?: import('../../types/console.js').RuntimeTrailDto | null;
+      casePreconditions?: string | null;
+      applyGate?: boolean;
+    },
+  ) => {
+    return agent<{
+      gate: { decision: string; reason?: string; combinedPreconditions?: string };
+      runtimeTrail: import('../../types/console.js').RuntimeTrailDto;
+      recoverResult?: InstructionResultDto;
+      result: InstructionResultDto;
+      blockedByRecover: boolean;
+    }>('/api/agent/instructions/run-gated', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...instruction,
+        streamId: options?.streamId,
+        goalSpaceBind: options?.goalSpaceBind,
+        runtimeTrail: options?.runtimeTrail,
+        casePreconditions: options?.casePreconditions,
+        applyGate: options?.applyGate,
+        metadata: {
+          ...(instruction.metadata ?? {}),
+          ...(options?.streamId ? { streamId: options.streamId } : {}),
+        },
+      }),
+    });
+  },
+
+  /**
    * POST /api/agent/goal-space/bind — 会话级检索 scope（按需 ContextPack）
    * 传 null 清除绑定。
    */

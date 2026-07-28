@@ -423,6 +423,7 @@ export const caseClient = {
       status?: LibraryRunSessionDto['status'];
       cursorCaseId?: string | null;
       reportId?: string | null;
+      runtimeTrail?: LibraryRunSessionDto['runtimeTrail'] | null;
       cases?: Array<{
         caseId: string;
         status?: LibraryRunSessionCaseItemDto['status'];
