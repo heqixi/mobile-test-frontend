@@ -56,6 +56,8 @@ export function GoalSpacePanel({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [session, setSession] = useState<GoalSpaceSessionDto | null>(null);
   const [screenName, setScreenName] = useState('');
+  const [markGroupId, setMarkGroupId] = useState('');
+  const [newGroupLabel, setNewGroupLabel] = useState('');
   const [caption, setCaption] = useState('');
   const [action, setAction] = useState('');
   const [fromId, setFromId] = useState('');
@@ -65,12 +67,15 @@ export function GoalSpacePanel({
   const [annotateDraft, setAnnotateDraft] = useState<{
     screenName: string;
     tags: string[];
+    groupId: string;
   } | null>(null);
   const [annotateSaving, setAnnotateSaving] = useState(false);
   const [annotateDeleting, setAnnotateDeleting] = useState(false);
   const [annotateLabeling, setAnnotateLabeling] = useState(false);
   const [annotateError, setAnnotateError] = useState<string | null>(null);
   const [annotateSaveHint, setAnnotateSaveHint] = useState<string | null>(null);
+  const [addingChild, setAddingChild] = useState(false);
+  const [addingGroup, setAddingGroup] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [focusGeneration, setFocusGeneration] = useState(0);
   const [summaryOverview, setSummaryOverview] = useState('');
@@ -83,6 +88,7 @@ export function GoalSpacePanel({
   }>({});
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
   const lastFocusId = useRef<string | null>(null);
   const keyframeSavedSnap = useRef('');
   const edgeSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>(
@@ -405,7 +411,15 @@ export function GoalSpacePanel({
   );
 
   const { nodes, edges, focusKeyframeId } = useGraphProjection(
-    activeGraph,
+    activeGraph
+      ? {
+          groups: activeGraph.groups,
+          keyframes: activeGraph.keyframes,
+          transitions: activeGraph.transitions,
+          cursorKeyframeId:
+            draftMode && session ? session.cursorKeyframeId : undefined,
+        }
+      : null,
     highlight,
     resolveScreenshotUrl,
   );
@@ -462,6 +476,7 @@ export function GoalSpacePanel({
       const draft = {
         screenName: kf.screenName,
         tags: kf.tags ?? [],
+        groupId: kf.groupId ?? '',
       };
       setSelectedId(keyframeId);
       setAnnotateDraft(draft);
@@ -473,35 +488,81 @@ export function GoalSpacePanel({
   );
 
   useEffect(() => {
-    if (!sessionId || !selectedId || !annotateDraft || !sessionOpen) return;
+    if (!selectedId || !annotateDraft) return;
     const snap = JSON.stringify({ keyframeId: selectedId, ...annotateDraft });
     if (snap === keyframeSavedSnap.current) return;
+
+    const saveDraft =
+      draftMode && Boolean(sessionId) && sessionOpen
+        ? async () => {
+            await client.updateKeyframe(sessionId!, selectedId, {
+              screenName: annotateDraft.screenName,
+              tags: annotateDraft.tags,
+              groupId: annotateDraft.groupId || undefined,
+            });
+            setSession((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                keyframes: prev.keyframes.map((k) =>
+                  k.keyframeId === selectedId
+                    ? {
+                        ...k,
+                        screenName: annotateDraft.screenName,
+                        tags: annotateDraft.tags,
+                        groupId: annotateDraft.groupId || k.groupId,
+                        updatedAt: new Date().toISOString(),
+                      }
+                    : k,
+                ),
+              };
+            });
+          }
+        : null;
+
+    const saveVersion =
+      !draftMode && Boolean(spaceId) && Boolean(selectedVersion)
+        ? async () => {
+            await client.updateVersionKeyframe(
+              spaceId,
+              selectedVersion!,
+              selectedId,
+              {
+                screenName: annotateDraft.screenName,
+                tags: annotateDraft.tags,
+                groupId: annotateDraft.groupId || undefined,
+              },
+            );
+            setVersionGraph((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                keyframes: prev.keyframes.map((k) =>
+                  k.keyframeId === selectedId
+                    ? {
+                        ...k,
+                        screenName: annotateDraft.screenName,
+                        tags: annotateDraft.tags,
+                        groupId: annotateDraft.groupId || k.groupId,
+                        updatedAt: new Date().toISOString(),
+                      }
+                    : k,
+                ),
+              };
+            });
+          }
+        : null;
+
+    const save = saveDraft ?? saveVersion;
+    if (!save) return;
+
     const timer = setTimeout(() => {
       void (async () => {
         setAnnotateSaving(true);
         setAnnotateError(null);
         try {
-          await client.updateKeyframe(sessionId, selectedId, {
-            screenName: annotateDraft.screenName,
-            tags: annotateDraft.tags,
-          });
+          await save();
           keyframeSavedSnap.current = snap;
-          setSession((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              keyframes: prev.keyframes.map((k) =>
-                k.keyframeId === selectedId
-                  ? {
-                      ...k,
-                      screenName: annotateDraft.screenName,
-                      tags: annotateDraft.tags,
-                      updatedAt: new Date().toISOString(),
-                    }
-                  : k,
-              ),
-            };
-          });
           setAnnotateSaveHint('已自动保存');
         } catch (e) {
           setAnnotateError(e instanceof Error ? e.message : String(e));
@@ -511,83 +572,113 @@ export function GoalSpacePanel({
       })();
     }, 450);
     return () => clearTimeout(timer);
-  }, [annotateDraft, selectedId, sessionId, sessionOpen, client]);
+  }, [
+    annotateDraft,
+    selectedId,
+    sessionId,
+    sessionOpen,
+    client,
+    draftMode,
+    spaceId,
+    selectedVersion,
+  ]);
 
   const patchNoteLocal = useCallback(
-    (noteId: string, patch: Partial<KeyframeNoteDto>) => {
-      if (!selectedId) return;
-      setSession((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          keyframes: prev.keyframes.map((k) =>
-            k.keyframeId !== selectedId
-              ? k
-              : {
-                  ...k,
-                  notes: (k.notes ?? []).map((n) =>
-                    n.noteId === noteId ? { ...n, ...patch } : n,
-                  ),
-                },
-          ),
-        };
-      });
+    (
+      noteId: string,
+      patch: Partial<KeyframeNoteDto>,
+    ): KeyframeNoteDto[] | null => {
+      if (!selectedId) return null;
+      let nextNotes: KeyframeNoteDto[] | null = null;
+      const mapKeyframes = (
+        keyframes: GoalSpaceSessionDto['keyframes'],
+      ): GoalSpaceSessionDto['keyframes'] =>
+        keyframes.map((k) => {
+          if (k.keyframeId !== selectedId) return k;
+          nextNotes = (k.notes ?? []).map((n) =>
+            n.noteId === noteId ? { ...n, ...patch } : n,
+          );
+          return { ...k, notes: nextNotes };
+        });
+      if (draftMode) {
+        setSession((prev) =>
+          prev ? { ...prev, keyframes: mapKeyframes(prev.keyframes) } : prev,
+        );
+      } else {
+        setVersionGraph((prev) =>
+          prev ? { ...prev, keyframes: mapKeyframes(prev.keyframes) } : prev,
+        );
+      }
+      return nextNotes;
     },
-    [selectedId],
+    [selectedId, draftMode],
+  );
+
+  const persistVersionNotes = useCallback(
+    async (notes: KeyframeNoteDto[]) => {
+      if (!spaceId || !selectedVersion || !selectedId) return;
+      setAnnotateSaving(true);
+      try {
+        await client.updateVersionKeyframe(
+          spaceId,
+          selectedVersion,
+          selectedId,
+          { notes },
+        );
+        setAnnotateSaveHint('词条已保存');
+      } catch (e) {
+        setAnnotateError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setAnnotateSaving(false);
+      }
+    },
+    [client, spaceId, selectedVersion, selectedId],
   );
 
   const onChangeNote = useCallback(
     (noteId: string, patch: { kind?: string; body?: string; title?: string }) => {
-      patchNoteLocal(noteId, patch);
-      if (!sessionId || !selectedId || !sessionOpen) return;
+      const nextNotes = patchNoteLocal(noteId, patch);
       const prev = noteSaveTimers.current[noteId];
       if (prev) clearTimeout(prev);
       noteSaveTimers.current[noteId] = setTimeout(() => {
         void (async () => {
-          setAnnotateSaving(true);
-          try {
-            await client.updateNote(sessionId, selectedId, noteId, patch);
-            setAnnotateSaveHint('词条已保存');
-          } catch (e) {
-            setAnnotateError(e instanceof Error ? e.message : String(e));
-          } finally {
-            setAnnotateSaving(false);
+          if (draftMode) {
+            if (!sessionId || !selectedId || !sessionOpen) return;
+            setAnnotateSaving(true);
+            try {
+              await client.updateNote(sessionId, selectedId, noteId, patch);
+              setAnnotateSaveHint('词条已保存');
+            } catch (e) {
+              setAnnotateError(e instanceof Error ? e.message : String(e));
+            } finally {
+              setAnnotateSaving(false);
+            }
+            return;
           }
+          if (nextNotes) await persistVersionNotes(nextNotes);
         })();
       }, 450);
     },
-    [client, sessionId, selectedId, sessionOpen, patchNoteLocal],
+    [
+      client,
+      sessionId,
+      selectedId,
+      sessionOpen,
+      patchNoteLocal,
+      draftMode,
+      persistVersionNotes,
+    ],
   );
 
   const onAddNote = useCallback(async () => {
-    if (!sessionId || !selectedId || !sessionOpen) return;
-    try {
-      const note = await client.addNote(sessionId, selectedId, {
-        kind: 'hint',
-        body: '新备注',
-      });
-      setSession((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          keyframes: prev.keyframes.map((k) =>
-            k.keyframeId !== selectedId
-              ? k
-              : { ...k, notes: [...(k.notes ?? []), note] },
-          ),
-        };
-      });
-      setAnnotateSaveHint('已添加词条');
-    } catch (e) {
-      setAnnotateError(e instanceof Error ? e.message : String(e));
-    }
-  }, [client, sessionId, selectedId, sessionOpen]);
-
-  const onRemoveNote = useCallback(
-    async (noteId: string) => {
-      if (!sessionId || !selectedId || !sessionOpen) return;
+    if (!selectedId) return;
+    if (draftMode) {
+      if (!sessionId || !sessionOpen) return;
       try {
-        await client.removeNote(sessionId, selectedId, noteId);
+        const note = await client.addNote(sessionId, selectedId, {
+          kind: 'hint',
+          body: '新备注',
+        });
         setSession((prev) => {
           if (!prev) return prev;
           return {
@@ -595,19 +686,102 @@ export function GoalSpacePanel({
             keyframes: prev.keyframes.map((k) =>
               k.keyframeId !== selectedId
                 ? k
-                : {
-                    ...k,
-                    notes: (k.notes ?? []).filter((n) => n.noteId !== noteId),
-                  },
+                : { ...k, notes: [...(k.notes ?? []), note] },
             ),
           };
         });
-        setAnnotateSaveHint('词条已删除');
+        setAnnotateSaveHint('已添加词条');
       } catch (e) {
         setAnnotateError(e instanceof Error ? e.message : String(e));
       }
+      return;
+    }
+    if (!spaceId || !selectedVersion) return;
+    const now = new Date().toISOString();
+    const note: KeyframeNoteDto = {
+      noteId: `n_${Date.now().toString(36)}`,
+      kind: 'hint',
+      body: '新备注',
+      source: 'human',
+      createdAt: now,
+      updatedAt: now,
+    };
+    let nextNotes: KeyframeNoteDto[] = [note];
+    setVersionGraph((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        keyframes: prev.keyframes.map((k) => {
+          if (k.keyframeId !== selectedId) return k;
+          nextNotes = [...(k.notes ?? []), note];
+          return { ...k, notes: nextNotes };
+        }),
+      };
+    });
+    await persistVersionNotes(nextNotes);
+  }, [
+    client,
+    sessionId,
+    selectedId,
+    sessionOpen,
+    draftMode,
+    spaceId,
+    selectedVersion,
+    persistVersionNotes,
+  ]);
+
+  const onRemoveNote = useCallback(
+    async (noteId: string) => {
+      if (!selectedId) return;
+      if (draftMode) {
+        if (!sessionId || !sessionOpen) return;
+        try {
+          await client.removeNote(sessionId, selectedId, noteId);
+          setSession((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              keyframes: prev.keyframes.map((k) =>
+                k.keyframeId !== selectedId
+                  ? k
+                  : {
+                      ...k,
+                      notes: (k.notes ?? []).filter((n) => n.noteId !== noteId),
+                    },
+              ),
+            };
+          });
+          setAnnotateSaveHint('词条已删除');
+        } catch (e) {
+          setAnnotateError(e instanceof Error ? e.message : String(e));
+        }
+        return;
+      }
+      if (!spaceId || !selectedVersion) return;
+      let nextNotes: KeyframeNoteDto[] = [];
+      setVersionGraph((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          keyframes: prev.keyframes.map((k) => {
+            if (k.keyframeId !== selectedId) return k;
+            nextNotes = (k.notes ?? []).filter((n) => n.noteId !== noteId);
+            return { ...k, notes: nextNotes };
+          }),
+        };
+      });
+      await persistVersionNotes(nextNotes);
     },
-    [client, sessionId, selectedId, sessionOpen],
+    [
+      client,
+      sessionId,
+      selectedId,
+      sessionOpen,
+      draftMode,
+      spaceId,
+      selectedVersion,
+      persistVersionNotes,
+    ],
   );
 
   const onRelabel = useCallback(async () => {
@@ -624,11 +798,13 @@ export function GoalSpacePanel({
         setAnnotateDraft({
           screenName: kf.screenName,
           tags: kf.tags ?? [],
+          groupId: kf.groupId ?? '',
         });
         keyframeSavedSnap.current = JSON.stringify({
           keyframeId: selectedId,
           screenName: kf.screenName,
           tags: kf.tags ?? [],
+          groupId: kf.groupId ?? '',
         });
       }
       setAnnotateSaveHint('已重新标注');
@@ -670,6 +846,7 @@ export function GoalSpacePanel({
         screenName: screenName.trim() || '未命名屏',
         caption: caption.trim() || undefined,
         screenshotBase64: screenshotBase64 ?? undefined,
+        groupId: markGroupId.trim() || undefined,
       });
       let autoEdge = false;
       if (
@@ -742,16 +919,31 @@ export function GoalSpacePanel({
 
   const onChangeTransitionAction = useCallback(
     (transitionId: string, nextAction: string) => {
-      setSession((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          transitions: prev.transitions.map((t) =>
-            t.transitionId === transitionId ? { ...t, action: nextAction } : t,
-          ),
-        };
-      });
-      if (!sessionId || !sessionOpen) return;
+      if (draftMode) {
+        setSession((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            transitions: prev.transitions.map((t) =>
+              t.transitionId === transitionId
+                ? { ...t, action: nextAction }
+                : t,
+            ),
+          };
+        });
+      } else {
+        setVersionGraph((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            transitions: prev.transitions.map((t) =>
+              t.transitionId === transitionId
+                ? { ...t, action: nextAction }
+                : t,
+            ),
+          };
+        });
+      }
       const prevTimer = edgeSaveTimers.current[transitionId];
       if (prevTimer) clearTimeout(prevTimer);
       edgeSaveTimers.current[transitionId] = setTimeout(() => {
@@ -759,9 +951,20 @@ export function GoalSpacePanel({
           setAnnotateSaving(true);
           setAnnotateError(null);
           try {
-            await client.updateTransition(sessionId, transitionId, {
-              action: nextAction.trim() || '未命名动作',
-            });
+            if (draftMode) {
+              if (!sessionId || !sessionOpen) return;
+              await client.updateTransition(sessionId, transitionId, {
+                action: nextAction.trim() || '未命名动作',
+              });
+            } else {
+              if (!spaceId || !selectedVersion) return;
+              await client.updateVersionTransition(
+                spaceId,
+                selectedVersion,
+                transitionId,
+                { action: nextAction.trim() || '未命名动作' },
+              );
+            }
             setAnnotateSaveHint('转移备注已保存');
           } catch (e) {
             setAnnotateError(e instanceof Error ? e.message : String(e));
@@ -771,7 +974,124 @@ export function GoalSpacePanel({
         })();
       }, 450);
     },
-    [client, sessionId, sessionOpen],
+    [
+      client,
+      sessionId,
+      sessionOpen,
+      draftMode,
+      spaceId,
+      selectedVersion,
+    ],
+  );
+
+  const onAddChild = useCallback(
+    async (input: { screenName: string; edgeAction: string }) => {
+      if (!selectedId) return;
+      setAddingChild(true);
+      setAnnotateError(null);
+      try {
+        if (draftMode) {
+          if (!sessionId || !sessionOpen) return;
+          const created = await client.markKeyframe(sessionId, {
+            screenName: input.screenName,
+            groupId: annotateDraft?.groupId?.trim() || undefined,
+          });
+          await client.recordTransition(sessionId, {
+            fromKeyframeId: selectedId,
+            toKeyframeId: created.keyframeId,
+            action: input.edgeAction.trim() || '未命名转移',
+          });
+          await refreshSession(sessionId, { syncFromFromCursor: false });
+          openAnnotate(created.keyframeId);
+          setStatus('已添加子节点');
+          return;
+        }
+        if (!spaceId || !selectedVersion) return;
+        const parent = versionGraph?.keyframes.find(
+          (k) => k.keyframeId === selectedId,
+        );
+        const result = await client.createVersionKeyframe(
+          spaceId,
+          selectedVersion,
+          {
+            screenName: input.screenName,
+            groupId:
+              annotateDraft?.groupId?.trim() || parent?.groupId || undefined,
+            parentKeyframeId: selectedId,
+            edgeAction: input.edgeAction.trim() || '未命名转移',
+          },
+        );
+        setVersionGraph(result.graph);
+        if (result.keyframe?.keyframeId) {
+          openAnnotate(result.keyframe.keyframeId);
+        }
+        setStatus('已添加子节点');
+      } catch (e) {
+        setAnnotateError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setAddingChild(false);
+      }
+    },
+    [
+      selectedId,
+      draftMode,
+      sessionId,
+      sessionOpen,
+      client,
+      annotateDraft?.groupId,
+      refreshSession,
+      openAnnotate,
+      spaceId,
+      selectedVersion,
+      versionGraph?.keyframes,
+    ],
+  );
+
+  const onAddGroupInDetail = useCallback(
+    async (label: string) => {
+      const trimmed = label.trim();
+      if (!trimmed) return;
+      setAddingGroup(true);
+      setAnnotateError(null);
+      try {
+        if (draftMode) {
+          if (!sessionId || !sessionOpen) return;
+          const g = await client.upsertGroup(sessionId, { label: trimmed });
+          await refreshSession(sessionId, { syncFromFromCursor: false });
+          setAnnotateDraft((prev) =>
+            prev ? { ...prev, groupId: g.id } : prev,
+          );
+          setStatus(`已添加 Group ${g.label}`);
+          return;
+        }
+        if (!spaceId || !selectedVersion) return;
+        const result = await client.createVersionGroup(
+          spaceId,
+          selectedVersion,
+          { label: trimmed },
+        );
+        setVersionGraph(result.graph);
+        if (result.group?.id) {
+          setAnnotateDraft((prev) =>
+            prev ? { ...prev, groupId: result.group.id } : prev,
+          );
+        }
+        setStatus(`已添加 Group ${result.group?.label ?? trimmed}`);
+      } catch (e) {
+        setAnnotateError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setAddingGroup(false);
+      }
+    },
+    [
+      draftMode,
+      sessionId,
+      sessionOpen,
+      client,
+      refreshSession,
+      spaceId,
+      selectedVersion,
+    ],
   );
 
   const onDeleteKeyframe = async () => {
@@ -808,14 +1128,14 @@ export function GoalSpacePanel({
             disabled={
               !goalSpaceConnected ||
               (Boolean(sessionId) && sessionOpen) ||
-              goalSpaceSpaces.length === 0
+              (goalSpaceSpaces?.length ?? 0) === 0
             }
             onChange={(e) => onActiveGoalSpaceIdChange(e.target.value)}
           >
-            {goalSpaceSpaces.length === 0 ? (
+            {(goalSpaceSpaces?.length ?? 0) === 0 ? (
               <option value="">无可用 space</option>
             ) : (
-              goalSpaceSpaces.map((s) => (
+              (goalSpaceSpaces ?? []).map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
                   {s.displayName || s.spaceId}
                   {s.latestVersion ? ` · ${s.latestVersion}` : ''}
@@ -910,113 +1230,98 @@ export function GoalSpacePanel({
       </div>
 
       {goalSpaceConnected && spaceId ? (
-        <section className="omc-gs-summary">
+        <section
+          className={`omc-gs-summary${summaryOpen ? ' is-open' : ' is-collapsed'}`}
+        >
           <header className="omc-gs-summary-head">
-            <h4>Space Summary</h4>
+            <button
+              type="button"
+              className="omc-gs-summary-toggle"
+              aria-expanded={summaryOpen}
+              onClick={() => setSummaryOpen((v) => !v)}
+            >
+              <span className="omc-gs-summary-chevron" aria-hidden>
+                {summaryOpen ? '▾' : '▸'}
+              </span>
+              <h4>Space Summary</h4>
+            </button>
             <span className="omc-muted">
               {summaryMeta.source
                 ? `${summaryMeta.source}${summaryMeta.updatedAt ? ` · ${summaryMeta.updatedAt.slice(0, 19)}` : ''}`
                 : '未保存'}
             </span>
-            <div className="omc-gs-summary-actions">
-              <button
-                type="button"
-                className="omc-btn"
-                disabled={summaryBusy || !spaceId}
-                onClick={() => void onGenerateSummary()}
-                title="用最新（或所选历史版本）图 JSON + 种子关键词调用 LLM"
-              >
-                LLM 生成
-              </button>
-              <button
-                type="button"
-                className="omc-btn primary"
-                disabled={summaryBusy || !spaceId}
-                onClick={() => void onSaveSummary()}
-              >
-                保存
-              </button>
-            </div>
+            {summaryOpen ? (
+              <div className="omc-gs-summary-actions">
+                <button
+                  type="button"
+                  className="omc-btn"
+                  disabled={summaryBusy || !spaceId}
+                  onClick={() => void onGenerateSummary()}
+                  title="用最新（或所选历史版本）图 JSON + 种子关键词调用 LLM"
+                >
+                  LLM 生成
+                </button>
+                <button
+                  type="button"
+                  className="omc-btn primary"
+                  disabled={summaryBusy || !spaceId}
+                  onClick={() => void onSaveSummary()}
+                >
+                  保存
+                </button>
+              </div>
+            ) : null}
           </header>
-          <p className="omc-muted omc-gs-summary-hint">
-            挂在当前 space；生成时把压缩后的 graph JSON 与关键词交给大模型。需已发布版本。
-          </p>
-          {summaryError ? (
-            <div className="omc-error">{summaryError}</div>
+          {summaryOpen ? (
+            <div className="omc-gs-summary-body">
+              <p className="omc-muted omc-gs-summary-hint">
+                挂在当前 space；生成时把压缩后的 graph JSON 与关键词交给大模型。需已发布版本。
+              </p>
+              {summaryError ? (
+                <div className="omc-error">{summaryError}</div>
+              ) : null}
+              <label className="omc-gs-field">
+                概述
+                <textarea
+                  rows={3}
+                  value={summaryOverview}
+                  onChange={(e) => setSummaryOverview(e.target.value)}
+                  placeholder="2～5 句：业务域、主路径、关键入口"
+                  disabled={summaryBusy}
+                />
+              </label>
+              <label className="omc-gs-field">
+                关键词（逗号分隔）
+                <input
+                  value={summaryKeywords}
+                  onChange={(e) => setSummaryKeywords(e.target.value)}
+                  placeholder="WPS, AI 对话, 文档首页"
+                  disabled={summaryBusy}
+                />
+              </label>
+              <label className="omc-gs-field">
+                种子关键词（生成用，逗号分隔）
+                <input
+                  value={summarySeed}
+                  onChange={(e) => setSummarySeed(e.target.value)}
+                  placeholder="可选；与图中屏名/控件合并后喂给 LLM"
+                  disabled={summaryBusy}
+                />
+              </label>
+              <label className="omc-gs-field">
+                主路径（每行一条，可选）
+                <textarea
+                  rows={2}
+                  value={summaryFlows}
+                  onChange={(e) => setSummaryFlows(e.target.value)}
+                  placeholder="从首页到 AI 对话：点击底部输入框"
+                  disabled={summaryBusy}
+                />
+              </label>
+            </div>
           ) : null}
-          <label className="omc-gs-field">
-            概述
-            <textarea
-              rows={3}
-              value={summaryOverview}
-              onChange={(e) => setSummaryOverview(e.target.value)}
-              placeholder="2～5 句：业务域、主路径、关键入口"
-              disabled={summaryBusy}
-            />
-          </label>
-          <label className="omc-gs-field">
-            关键词（逗号分隔）
-            <input
-              value={summaryKeywords}
-              onChange={(e) => setSummaryKeywords(e.target.value)}
-              placeholder="WPS, AI 对话, 文档首页"
-              disabled={summaryBusy}
-            />
-          </label>
-          <label className="omc-gs-field">
-            种子关键词（生成用，逗号分隔）
-            <input
-              value={summarySeed}
-              onChange={(e) => setSummarySeed(e.target.value)}
-              placeholder="可选；与图中屏名/控件合并后喂给 LLM"
-              disabled={summaryBusy}
-            />
-          </label>
-          <label className="omc-gs-field">
-            主路径（每行一条，可选）
-            <textarea
-              rows={2}
-              value={summaryFlows}
-              onChange={(e) => setSummaryFlows(e.target.value)}
-              placeholder="从首页到 AI 对话：点击底部输入框"
-              disabled={summaryBusy}
-            />
-          </label>
         </section>
       ) : null}
-
-      {draftMode && (
-        <div className="omc-gs-draft-fields">
-          <label className="omc-gs-field">
-            屏名（手动标记时）
-            <input
-              value={screenName}
-              onChange={(e) => setScreenName(e.target.value)}
-              placeholder="WPS 首页"
-            />
-          </label>
-          <label className="omc-gs-field">
-            说明（写入首条词条）
-            <input
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder="底部输入是 WPS AI 入口"
-            />
-          </label>
-          <label className="omc-gs-field">
-            转移动作
-            <input
-              value={action}
-              onChange={(e) => setAction(e.target.value)}
-              placeholder="点击底部输入框"
-            />
-          </label>
-          <label className="omc-gs-field">
-            fromKeyframeId
-            <input value={fromId} onChange={(e) => setFromId(e.target.value)} />
-          </label>
-        </div>
-      )}
 
       <div className="omc-gs-status">
         {draftMode ? (
@@ -1032,7 +1337,7 @@ export function GoalSpacePanel({
           )
         ) : (
           <span>
-            预览{' '}
+            编辑已发布{' '}
             <code>
               {spaceId.trim()}@{selectedVersion ?? '…'}
             </code>{' '}
@@ -1057,35 +1362,77 @@ export function GoalSpacePanel({
       )}
 
       <div className="omc-gs-workspace">
-        <KeyframeGraphView
-          nodes={nodes}
-          edges={edges}
-          focusKeyframeId={focusKeyframeId}
-          focusGeneration={focusGeneration}
-          onNodeClick={openAnnotate}
-          onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}
-          onPaneClick={() => {
-            setSelectedId(null);
-            setAnnotateDraft(null);
-          }}
-        />
         <KeyframeAnnotateDrawer
-          open={Boolean(selectedId && annotateDraft && selectedKeyframe)}
-          readOnly={!draftMode}
+          open={
+            draftMode
+              ? Boolean(sessionId)
+              : Boolean(selectedVersion && versionGraph)
+          }
+          sampleForm={
+            draftMode && sessionId
+              ? {
+                  groupId: markGroupId,
+                  groups: session?.groups ?? [],
+                  newGroupLabel,
+                  screenName,
+                  caption,
+                  action,
+                  fromId,
+                  keyframeOptions: (session?.keyframes ?? []).map((k) => ({
+                    id: k.keyframeId,
+                    label: k.screenName || k.keyframeId.slice(0, 8),
+                  })),
+                  busy,
+                  onChangeGroupId: setMarkGroupId,
+                  onChangeNewGroupLabel: setNewGroupLabel,
+                  onAddGroup: () => {
+                    if (!sessionId || !newGroupLabel.trim()) return;
+                    void (async () => {
+                      setBusy(true);
+                      try {
+                        const g = await client.upsertGroup(sessionId, {
+                          label: newGroupLabel.trim(),
+                        });
+                        setNewGroupLabel('');
+                        setMarkGroupId(g.id);
+                        await refreshSession(sessionId, {
+                          syncFromFromCursor: false,
+                        });
+                        setStatus(`已添加 Group ${g.label}`);
+                      } catch (e) {
+                        setStatus(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    })();
+                  },
+                  onChangeScreenName: setScreenName,
+                  onChangeCaption: setCaption,
+                  onChangeAction: setAction,
+                  onChangeFromId: setFromId,
+                }
+              : null
+          }
+          readOnly={false}
           keyframe={
             selectedKeyframe && annotateDraft
               ? {
                   keyframeId: selectedKeyframe.keyframeId,
                   screenName: annotateDraft.screenName,
                   tags: annotateDraft.tags,
+                  groupId: annotateDraft.groupId,
                   notes: selectedKeyframe.notes ?? [],
-                  screenshotUrl: resolveScreenshotUrl(
-                    selectedKeyframe.keyframeId,
-                    selectedKeyframe.updatedAt ?? selectedKeyframe.createdAt,
-                  ),
+                  screenshotUrl: selectedKeyframe.screenshot?.uri
+                    ? resolveScreenshotUrl(
+                        selectedKeyframe.keyframeId,
+                        selectedKeyframe.updatedAt ??
+                          selectedKeyframe.createdAt,
+                      )
+                    : null,
                 }
               : null
           }
+          groups={draftMode ? session?.groups : versionGraph?.groups}
           inbound={inbound}
           outbound={outbound}
           saving={annotateSaving}
@@ -1101,21 +1448,64 @@ export function GoalSpacePanel({
               prev ? { ...prev, screenName: v } : prev,
             )
           }
+          onChangeGroupId={(v) =>
+            setAnnotateDraft((prev) =>
+              prev ? { ...prev, groupId: v } : prev,
+            )
+          }
+          onAddGroup={
+            draftMode
+              ? sessionOpen
+                ? (label) => void onAddGroupInDetail(label)
+                : undefined
+              : selectedVersion
+                ? (label) => void onAddGroupInDetail(label)
+                : undefined
+          }
+          addingGroup={addingGroup}
           onChangeTags={(tags) =>
             setAnnotateDraft((prev) => (prev ? { ...prev, tags } : prev))
           }
           onAddNote={() => void onAddNote()}
           onChangeNote={onChangeNote}
           onRemoveNote={(id) => void onRemoveNote(id)}
-          onRelabel={sessionOpen && draftMode ? () => void onRelabel() : undefined}
+          onRelabel={
+            sessionOpen && draftMode ? () => void onRelabel() : undefined
+          }
           onChangeTransitionAction={onChangeTransitionAction}
           onDelete={
-            sessionOpen && draftMode ? () => void onDeleteKeyframe() : undefined
+            sessionOpen && draftMode
+              ? () => void onDeleteKeyframe()
+              : undefined
           }
           deleting={annotateDeleting}
           onJumpTo={openAnnotate}
           onSetAsFrom={draftMode ? (id) => setFromId(id) : undefined}
+          onAddChild={
+            draftMode
+              ? sessionOpen
+                ? (input) => void onAddChild(input)
+                : undefined
+              : selectedVersion
+                ? (input) => void onAddChild(input)
+                : undefined
+          }
+          addingChild={addingChild}
         />
+        <div className="omc-gs-graph-col">
+          <KeyframeGraphView
+            nodes={nodes}
+            edges={edges}
+            focusKeyframeId={focusKeyframeId}
+            focusGeneration={focusGeneration}
+            onNodeClick={openAnnotate}
+            onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}
+            onPaneClick={() => {
+              setSelectedId(null);
+              setAnnotateDraft(null);
+            }}
+          />
+        </div>
       </div>
     </div>
   );

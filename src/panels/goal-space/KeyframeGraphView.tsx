@@ -22,7 +22,7 @@ const nodeTypes: NodeTypes = {
 };
 
 type Props = {
-  nodes: Node<GraphKeyframeNodeData>[];
+  nodes: Node[];
   edges: Edge<GraphTransitionEdgeData>[];
   focusKeyframeId: string | null;
   focusGeneration: number;
@@ -90,7 +90,8 @@ function GraphCanvas(props: Props) {
         pannable
         zoomable
         nodeColor={(n) => {
-          const roles = (n.data as GraphKeyframeNodeData | undefined)?.roles ?? [];
+          const roles =
+            (n.data as GraphKeyframeNodeData | undefined)?.roles ?? [];
           if (roles.includes('live')) return '#2563eb';
           if (roles.includes('selected')) return '#0f766e';
           if (roles.includes('cursor')) return '#d97706';

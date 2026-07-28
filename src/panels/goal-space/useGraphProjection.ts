@@ -16,6 +16,8 @@ export type GraphKeyframeNodeData = {
   screenshotUrl: string | null;
   roles: NodeRole[];
   matchScore?: number;
+  groupId?: string;
+  stateId?: string;
 };
 
 export type GraphTransitionEdgeData = {
@@ -25,7 +27,6 @@ export type GraphTransitionEdgeData = {
 };
 
 const NODE_W = 120;
-/** 竖屏 9:16 ≈ 213 + meta；LR 下同 rank 上下间距靠 nodesep */
 const NODE_H = 280;
 
 function layoutWithDagre(
@@ -34,7 +35,6 @@ function layoutWithDagre(
 ): Node<GraphKeyframeNodeData>[] {
   if (nodes.length === 0) return nodes;
 
-  // 无边：横向排开，避免挤叠
   if (edges.length === 0) {
     const gapX = NODE_W + 64;
     return nodes.map((n, i) => ({
@@ -47,7 +47,6 @@ function layoutWithDagre(
 
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  // LR：转移沿横向展开；同一帧多条出边落在同 rank，靠 nodesep 上下排布
   g.setGraph({
     rankdir: 'LR',
     nodesep: 72,
@@ -86,6 +85,7 @@ export type GraphHighlight = {
 
 /** 会话草稿或已发布版本图的最小投影输入 */
 export type GraphProjectionSource = {
+  groups?: Array<{ id: string; label: string; color?: string }>;
   keyframes: Array<{
     keyframeId: string;
     screenName: string;
@@ -93,6 +93,8 @@ export type GraphProjectionSource = {
     screenshot?: { uri: string } | null;
     updatedAt?: string;
     createdAt?: string;
+    groupId?: string;
+    stateId?: string;
   }>;
   transitions: Array<{
     transitionId: string;
@@ -114,7 +116,7 @@ export function useGraphProjection(
   return useMemo(() => {
     if (!source) {
       return {
-        nodes: [] as Node<GraphKeyframeNodeData>[],
+        nodes: [] as Node[],
         edges: [] as Edge<GraphTransitionEdgeData>[],
         focusKeyframeId: null as string | null,
       };
@@ -147,12 +149,13 @@ export function useGraphProjection(
           roles.push('neighbor');
         }
         if (roles.length === 0) roles.push('default');
-        const screenshotUrl = kf.screenshot
-          ? resolveScreenshotUrl(
-              kf.keyframeId,
-              kf.updatedAt ?? kf.createdAt,
-            )
-          : null;
+        const screenshotUrl =
+          kf.screenshot?.uri
+            ? resolveScreenshotUrl(
+                kf.keyframeId,
+                kf.updatedAt ?? kf.createdAt,
+              )
+            : null;
         return {
           id: kf.keyframeId,
           type: 'keyframe',
@@ -163,6 +166,8 @@ export function useGraphProjection(
             caption: kf.caption,
             screenshotUrl,
             roles,
+            groupId: kf.groupId,
+            stateId: kf.stateId,
             matchScore:
               highlight.liveId === kf.keyframeId
                 ? (highlight.liveScore ?? undefined)
