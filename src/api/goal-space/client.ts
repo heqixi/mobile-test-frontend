@@ -65,6 +65,7 @@ export type GoalSpaceSessionDto = {
   spaceId: string;
   status: string;
   cursorKeyframeId?: string;
+  baseVersion?: string;
   groups?: SpaceGroupDto[];
   states?: SpaceStateDto[];
   keyframes: Array<{
@@ -170,6 +171,7 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       spaceId: string;
       displayName?: string;
       appPackage?: string;
+      fromVersion?: string;
     }) =>
       request<GoalSpaceSessionDto>(
         baseUrl,
@@ -338,13 +340,25 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       ),
     visualMatchSession: (
       sessionId: string,
-      input: { screenshotBase64: string; maxCandidates?: number },
+      input: {
+        screenshotBase64: string;
+        maxCandidates?: number;
+        confirmWithModel?: boolean;
+        previousKeyframeId?: string;
+      },
     ) =>
       request<SessionVisualMatchDto>(
         baseUrl,
         'POST',
         `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/visual-match`,
         input,
+      ),
+    setCursor: (sessionId: string, keyframeId: string | null) =>
+      request<GoalSpaceSessionDto>(
+        baseUrl,
+        'PUT',
+        `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/cursor`,
+        { keyframeId },
       ),
     guidedReconcile: (
       sessionId: string,
