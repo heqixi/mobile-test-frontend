@@ -364,6 +364,19 @@ export function useOrchestrator() {
     useState(false);
   const [librarySequentialRunning, setLibrarySequentialRunning] =
     useState(false);
+  /** 依次跑下一案时是否跳过已成功 / 已失败（默认跳过；运行中可改，以 ref 实时生效） */
+  const [skipPassedCases, setSkipPassedCasesState] = useState(true);
+  const [skipFailedCases, setSkipFailedCasesState] = useState(true);
+  const skipPassedCasesRef = useRef(true);
+  const skipFailedCasesRef = useRef(true);
+  const setSkipPassedCases = useCallback((v: boolean) => {
+    skipPassedCasesRef.current = v;
+    setSkipPassedCasesState(v);
+  }, []);
+  const setSkipFailedCases = useCallback((v: boolean) => {
+    skipFailedCasesRef.current = v;
+    setSkipFailedCasesState(v);
+  }, []);
   const [activeRunSession, setActiveRunSession] =
     useState<LibraryRunSessionDto | null>(null);
   const [libraryRunSessions, setLibraryRunSessions] = useState<
@@ -372,6 +385,20 @@ export function useOrchestrator() {
   const sessionPauseRef = useRef(false);
   const sessionTerminateRef = useRef(false);
   const activeRunSessionIdRef = useRef<string | null>(null);
+  /** 整案连跑时避免闭包读到过期的空 Trail */
+  const runtimeTrailRef = useRef<LibraryRunSessionDto['runtimeTrail'] | null>(
+    null,
+  );
+  /** 用户是否正在查看某份报告（避免跑完一案强制跳转；同报告则原地刷新） */
+  const activeLibraryReportIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (activeRunSession) {
+      runtimeTrailRef.current = activeRunSession.runtimeTrail ?? null;
+    } else {
+      runtimeTrailRef.current = null;
+    }
+  }, [activeRunSession]);
 
   const [agentChatMessages, setAgentChatMessages] = useState<
     AgentChatMessage[]
@@ -1179,7 +1206,16 @@ export function useOrchestrator() {
   }, [refreshLibraryStatus]);
 
   const runInstructionEntry = useCallback(
-    async (entry: AgentInstructionEntry) => {
+    async (
+      entry: AgentInstructionEntry,
+      gateOpts?: {
+        /** 默认：有 active Run Session 时走 gated */
+        useTrailGate?: boolean;
+        casePreconditions?: string | null;
+        /** 默认 true；case 非首条传 false */
+        applyGate?: boolean;
+      },
+    ) => {
       const instructionId = entry.instruction.instructionId;
       const streamId =
         typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -1232,16 +1268,75 @@ export function useOrchestrator() {
           libraryInstructionsRef.current,
         );
         const bind = goalSpaceBindRef.current;
+        const sessionId = activeRunSessionIdRef.current;
+        const useGate =
+          gateOpts?.useTrailGate ?? Boolean(sessionId);
         console.log(
           '[GoalSpace] 跑 Instruction：按需 retrieve（前端绑定）',
           bind
             ? { baseUrl: bind.baseUrl, spaceIds: bind.spaceIds, instructionId }
             : { bound: false, instructionId },
         );
-        const result = await agentClient.runInstruction(enriched, {
-          streamId,
-          goalSpaceBind: bind,
-        });
+
+        let result: InstructionResultDto;
+        if (useGate) {
+          const trail = runtimeTrailRef.current ?? null;
+          const gated = await agentClient.runInstructionGated(enriched, {
+            streamId,
+            goalSpaceBind: bind,
+            runtimeTrail: trail,
+            casePreconditions: gateOpts?.casePreconditions ?? null,
+            applyGate: gateOpts?.applyGate ?? true,
+          });
+          if (gated.gate?.decision === 'need_recover') {
+            setAgentChatMessages((prev) => [
+              ...prev,
+              {
+                id: `recover-${streamId}`,
+                role: 'system',
+                at: new Date().toISOString(),
+                streamId,
+                text: `Runtime Trail：前置未满足 → Recover（${gated.gate.reason ?? 'need_recover'}）`,
+              },
+            ]);
+          } else if (gated.gate?.decision === 'already_met') {
+            setAgentChatMessages((prev) => [
+              ...prev,
+              {
+                id: `gate-ok-${streamId}`,
+                role: 'system',
+                at: new Date().toISOString(),
+                streamId,
+                text: 'Runtime Trail：前置已满足，跳过 Recover',
+              },
+            ]);
+          }
+          if (gated.runtimeTrail) {
+            runtimeTrailRef.current = gated.runtimeTrail;
+          }
+          if (sessionId && gated.runtimeTrail) {
+            try {
+              const patched = await caseClient.patchRunSession(sessionId, {
+                runtimeTrail: gated.runtimeTrail,
+              });
+              runtimeTrailRef.current =
+                patched.runtimeTrail ?? gated.runtimeTrail;
+              setActiveRunSession(patched);
+            } catch (e) {
+              console.warn('[RuntimeTrail] persist failed', e);
+            }
+          }
+          result = gated.result;
+          if (gated.blockedByRecover) {
+            // recover 失败：仍返回 result，上层按 failed 处理
+          }
+        } else {
+          result = await agentClient.runInstruction(enriched, {
+            streamId,
+            goalSpaceBind: bind,
+          });
+        }
+
         const finishedAt = result.finishedAt ?? new Date().toISOString();
         const status: AgentInstructionRunState['status'] =
           result.status === 'aborted' || agentAbortRequestedRef.current
@@ -1287,7 +1382,7 @@ export function useOrchestrator() {
         throw err;
       }
     },
-    [],
+    [/* trail via runtimeTrailRef */],
   );
 
   const clearAgentChat = useCallback(() => {
@@ -1396,7 +1491,12 @@ export function useOrchestrator() {
         );
         applyImportedEntries(entries);
         let previousInstructionId: string | null = null;
-        for (const entry of entries) {
+        const casePreconditions =
+          detailSnapshot?.preconditions ??
+          libraryDetail?.preconditions ??
+          null;
+        for (let stepIdx = 0; stepIdx < entries.length; stepIdx += 1) {
+          const entry = entries[stepIdx]!;
           if (libraryRunGenerationRef.current !== generation) {
             caseStatus = 'interrupted';
             caseReason = 'cancelled';
@@ -1408,7 +1508,12 @@ export function useOrchestrator() {
             break;
           }
           const stepStarted = Date.now();
-          const result = await runInstructionEntry(entry);
+          const result = await runInstructionEntry(entry, {
+            useTrailGate: true,
+            casePreconditions:
+              stepIdx === 0 ? casePreconditions : null,
+            applyGate: stepIdx === 0,
+          });
           const stepDuration = Date.now() - stepStarted;
           let screenshotDataUrl =
             result?.visualEvidence?.annotated?.dataUrl ||
@@ -1667,7 +1772,10 @@ export function useOrchestrator() {
             createdAt: session.createdAt,
             sessionId,
           });
-          setActiveLibraryReport(report);
+          // 不自动跳转报告页；仅当用户已打开同一份报告时原地刷新
+          if (activeLibraryReportIdRef.current === report.reportId) {
+            setActiveLibraryReport(report);
+          }
           await refreshLibraryReports();
           const nextSession = await patchActiveRunSession(sessionId, {
             reportId: report.reportId,
@@ -1704,8 +1812,9 @@ export function useOrchestrator() {
   );
 
   /**
-   * 从 session 的 pending cases 继续跑（Start / Resume 共用）。
-   * fromCaseId：从该用例起往下跑；该用例无论 pass/fail 都会重跑；其后仍跳过 pass/fail，仅跑 pending/interrupted。
+   * 从 session 继续跑（Start / Resume 共用）。
+   * fromCaseId：从该用例起往下跑；该用例无论 pass/fail 都会重跑。
+   * 其后每选下一案时实时读 skipPassed/skipFailed（运行中可改勾选）。
    */
   const runSessionLoop = useCallback(
     async (
@@ -1761,15 +1870,20 @@ export function useOrchestrator() {
           }
         }
 
-        const isRunnable = (status: string) =>
-          status === 'pending' || status === 'interrupted';
+        /** 选下一案时实时读勾选（ref），决定是否跳过 */
+        const shouldSkipCase = (status: string): boolean => {
+          if (status === 'pending' || status === 'interrupted') return false;
+          if (status === 'passed') return skipPassedCasesRef.current;
+          if (status === 'failed') return skipFailedCasesRef.current;
+          return true;
+        };
 
         for (let i = startIndex; i < session.cases.length; i++) {
           const item = session.cases[i]!;
           const forceThis =
             forceRerunCaseId != null && item.caseId === forceRerunCaseId;
-          // 起点用例（含已成功/失败）强制重跑；其后仅跳过 pass / fail
-          if (!forceThis && !isRunnable(item.status)) continue;
+          // 起点用例强制重跑；其后按实时勾选跳过成功/失败
+          if (!forceThis && shouldSkipCase(item.status)) continue;
           if (forceThis) forceRerunCaseId = null;
           if (sessionPauseRef.current || sessionTerminateRef.current) break;
 
@@ -1844,9 +1958,12 @@ export function useOrchestrator() {
           libraryUrl.trim() || LIBRARY_BASE,
         );
         setActiveRunSession(session);
-        const hasRunnable = session.cases.some(
-          (c) => c.status === 'pending' || c.status === 'interrupted',
-        );
+        const hasRunnable = session.cases.some((c) => {
+          if (c.status === 'pending' || c.status === 'interrupted') return true;
+          if (c.status === 'passed' && !skipPassedCasesRef.current) return true;
+          if (c.status === 'failed' && !skipFailedCasesRef.current) return true;
+          return false;
+        });
         if (
           !sessionPauseRef.current &&
           !sessionTerminateRef.current &&
@@ -1907,6 +2024,7 @@ export function useOrchestrator() {
       }
 
       setActiveLibraryReport(null);
+      activeLibraryReportIdRef.current = null;
       const titles: Record<string, string> = {};
       for (const t of targets) titles[t.caseId] = t.title;
       const session = await caseClient.createRunSession(
@@ -1965,19 +2083,19 @@ export function useOrchestrator() {
   );
 
   const openLibraryReport = useCallback(async (reportId: string) => {
-    setLoading(true);
+    // 不占用全局 loading，便于运行中查看报告
     setError(null);
     try {
       const report = await caseClient.connectorGetReport(reportId);
+      activeLibraryReportIdRef.current = report.reportId;
       setActiveLibraryReport(report);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   const closeLibraryReport = useCallback(() => {
+    activeLibraryReportIdRef.current = null;
     setActiveLibraryReport(null);
   }, []);
 
@@ -1990,6 +2108,7 @@ export function useOrchestrator() {
         activeLibraryReport.reportId,
       );
       const refreshed = await caseClient.connectorGetReport(res.reportId);
+      activeLibraryReportIdRef.current = refreshed.reportId;
       setActiveLibraryReport(refreshed);
       await refreshLibraryReports();
       await refreshLibraryList();
@@ -2389,10 +2508,14 @@ export function useOrchestrator() {
       if (session.reportId) {
         try {
           const report = await caseClient.connectorGetReport(session.reportId);
+          activeLibraryReportIdRef.current = report.reportId;
           setActiveLibraryReport(report);
         } catch {
           /* report may not exist yet */
         }
+      } else {
+        activeLibraryReportIdRef.current = null;
+        setActiveLibraryReport(null);
       }
     },
     [librarySequentialRunning, libraryUrl],
@@ -2813,6 +2936,10 @@ export function useOrchestrator() {
     libraryReportArtifactsPath,
     libraryReportWritingBack,
     librarySequentialRunning,
+    skipPassedCases,
+    setSkipPassedCases,
+    skipFailedCases,
+    setSkipFailedCases,
     activeRunSession,
     libraryRunSessions,
     refreshLibraryReports,
