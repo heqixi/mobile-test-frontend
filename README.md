@@ -15,15 +15,16 @@
 
 ## 启动
 
+推荐从 backend 一键拉起（含前端）：
+
 ```bash
-# 终端 1：Case 门面（用例列表 + CaseRun 游标可视化）
 cd /Users/mac/src/agents/mobile-test-backend
-npm run case:serve
+npm run start:all    # llama + 后端 + Goal Space + 本前端 :4101
+```
 
-# 终端 2：Executor（预览 + Playground）
-npm run executor:serve
+或只起前端（后端已在跑时）：
 
-# 终端 3：前端
+```bash
 cd /Users/mac/src/agents/mobile-test-frontend
 npm run dev   # http://127.0.0.1:4101
 ```
