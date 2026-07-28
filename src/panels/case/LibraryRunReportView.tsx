@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   LibraryCaseRunResultDto,
   LibraryRunReportDto,
@@ -185,6 +185,16 @@ export function LibraryRunReportView(props: Props) {
       null,
   );
   const [copied, setCopied] = useState(false);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!previewSrc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewSrc(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewSrc]);
 
   const filteredCases = useMemo(() => {
     return report.cases.filter((c) => {
@@ -509,10 +519,17 @@ export function LibraryRunReportView(props: Props) {
 
                         <figure className="omc-report-step-shot">
                           {step.screenshot ? (
-                            <img
-                              src={step.screenshot}
-                              alt={`step ${step.index}`}
-                            />
+                            <button
+                              type="button"
+                              className="omc-report-step-shot-btn"
+                              title="点击放大预览"
+                              onClick={() => setPreviewSrc(step.screenshot!)}
+                            >
+                              <img
+                                src={step.screenshot}
+                                alt={`step ${step.index}`}
+                              />
+                            </button>
                           ) : (
                             <div className="omc-muted omc-report-step-shot-empty">
                               无截图
@@ -528,6 +545,30 @@ export function LibraryRunReportView(props: Props) {
           )}
         </div>
       </div>
+      {previewSrc ? (
+        <div
+          className="omc-report-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="截图预览"
+          onClick={() => setPreviewSrc(null)}
+        >
+          <button
+            type="button"
+            className="omc-report-lightbox-close"
+            aria-label="关闭预览"
+            onClick={() => setPreviewSrc(null)}
+          >
+            ×
+          </button>
+          <img
+            src={previewSrc}
+            alt="截图放大预览"
+            className="omc-report-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }

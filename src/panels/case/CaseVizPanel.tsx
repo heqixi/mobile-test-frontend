@@ -99,6 +99,10 @@ export function CaseVizPanel(props: Orchestrator) {
         libraryReportArtifactsPath={libraryReportArtifactsPath}
         libraryReportWritingBack={libraryReportWritingBack}
         librarySequentialRunning={librarySequentialRunning}
+        skipPassedCases={props.skipPassedCases}
+        onSkipPassedCasesChange={props.setSkipPassedCases}
+        skipFailedCases={props.skipFailedCases}
+        onSkipFailedCasesChange={props.setSkipFailedCases}
         activeRunSession={activeRunSession}
         libraryRunSessions={libraryRunSessions}
         onConnect={connectCaseLibrary}

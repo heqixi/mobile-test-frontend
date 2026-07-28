@@ -120,6 +120,12 @@ type Props = {
   libraryReportWritingBack?: boolean;
   /** 依次运行中 */
   librarySequentialRunning?: boolean;
+  /** 跳过已成功 Case（默认 true；运行中可改，下一案实时生效） */
+  skipPassedCases?: boolean;
+  onSkipPassedCasesChange?: (value: boolean) => void;
+  /** 跳过已失败 Case（默认 true；运行中可改，下一案实时生效） */
+  skipFailedCases?: boolean;
+  onSkipFailedCasesChange?: (value: boolean) => void;
   /** 当前 Run Session */
   activeRunSession?: LibraryRunSessionDto | null;
   /** Run Session 历史列表 */
@@ -201,9 +207,12 @@ export function CaseLibraryPanel(props: Props) {
     !!props.selectedId &&
     !!activeSession?.cases.some((c) => c.caseId === props.selectedId);
   const hasRunnableCase =
-    !!activeSession?.cases.some(
-      (c) => c.status === 'pending' || c.status === 'interrupted',
-    );
+    !!activeSession?.cases.some((c) => {
+      if (c.status === 'pending' || c.status === 'interrupted') return true;
+      if (c.status === 'passed' && props.skipPassedCases === false) return true;
+      if (c.status === 'failed' && props.skipFailedCases === false) return true;
+      return false;
+    });
   const canResumeSession =
     !!activeSession &&
     (sessionPaused ||
@@ -611,6 +620,32 @@ export function CaseLibraryPanel(props: Props) {
                 </span>
               </div>
               <div className="omc-library-list-header-meta">
+                <label
+                  className="omc-library-skip-check"
+                  title="下一案时跳过已成功用例；运行中改勾选会立即影响后续选择"
+                >
+                  <input
+                    type="checkbox"
+                    checked={props.skipPassedCases !== false}
+                    onChange={(e) =>
+                      props.onSkipPassedCasesChange?.(e.target.checked)
+                    }
+                  />
+                  跳过成功Case
+                </label>
+                <label
+                  className="omc-library-skip-check"
+                  title="下一案时跳过已失败用例；运行中改勾选会立即影响后续选择"
+                >
+                  <input
+                    type="checkbox"
+                    checked={props.skipFailedCases !== false}
+                    onChange={(e) =>
+                      props.onSkipFailedCasesChange?.(e.target.checked)
+                    }
+                  />
+                  跳过失败Case
+                </label>
                 {props.onCompileLibrarySequentially && (
                   <button
                     type="button"
@@ -675,8 +710,8 @@ export function CaseLibraryPanel(props: Props) {
                           disabled={busy}
                           title={
                             selectedInSession
-                              ? '从当前选中用例起跑（含已成功/失败会重跑）；其后仍跳过已通过/失败'
-                              : '从第一个待跑 case 继续'
+                              ? '从当前选中用例起跑（含已成功/失败会重跑）；其后按「跳过成功/失败」勾选'
+                              : '按「跳过成功/失败」勾选，从下一待跑 case 继续'
                           }
                           onClick={() =>
                             void props.onResumeLibraryRunSession?.(
@@ -729,7 +764,6 @@ export function CaseLibraryPanel(props: Props) {
                     <span className="omc-muted">运行报告</span>
                     <select
                       value={props.activeLibraryReport?.reportId ?? ''}
-                      disabled={busy && !props.activeLibraryReport}
                       onChange={(e) => {
                         const id = e.target.value;
                         if (!id) {
