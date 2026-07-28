@@ -371,6 +371,30 @@ export interface LibraryRunSessionDto {
   cursorCaseId?: string;
   reportId?: string;
   artifactsPath?: string;
+  /** 跨 Case Runtime Trail */
+  runtimeTrail?: RuntimeTrailDto;
+}
+
+export interface RuntimeTrailLocusDto {
+  id: string;
+  label: string;
+  aliases: string[];
+  source: string;
+  updatedAt: string;
+}
+
+export interface RuntimeTrailDto {
+  stack: RuntimeTrailLocusDto[];
+  cursorId: string | null;
+  edges: Array<{
+    fromId: string;
+    toId: string;
+    actionSummary?: string;
+    instructionId?: string;
+    at: string;
+  }>;
+  dirty?: boolean;
+  updatedAt: string;
 }
 
 export interface LibraryRunSessionSummaryItemDto {
