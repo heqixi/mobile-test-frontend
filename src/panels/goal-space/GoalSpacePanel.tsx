@@ -77,6 +77,7 @@ export function GoalSpacePanel({
   const [addingChild, setAddingChild] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(true);
+  const [pinnedKeyframeId, setPinnedKeyframeId] = useState<string | null>(null);
   const [focusGeneration, setFocusGeneration] = useState(0);
   const [summaryOverview, setSummaryOverview] = useState('');
   const [summaryKeywords, setSummaryKeywords] = useState('');
@@ -293,16 +294,24 @@ export function GoalSpacePanel({
       liveEnabled &&
       Boolean(sessionId) &&
       session?.status === 'open',
+    pinned: Boolean(pinnedKeyframeId),
     captureFrame,
   });
 
   useEffect(() => {
+    if (pinnedKeyframeId) {
+      setFromId(pinnedKeyframeId);
+      return;
+    }
     if (live.liveKeyframeId) setFromId(live.liveKeyframeId);
-  }, [live.liveKeyframeId]);
+  }, [live.liveKeyframeId, pinnedKeyframeId]);
 
   useEffect(() => {
     const focus = draftMode
-      ? (live.liveKeyframeId ?? session?.cursorKeyframeId ?? selectedId)
+      ? (pinnedKeyframeId ??
+        live.liveKeyframeId ??
+        session?.cursorKeyframeId ??
+        selectedId)
       : selectedId;
     if (focus && focus !== lastFocusId.current) {
       lastFocusId.current = focus;
@@ -310,6 +319,7 @@ export function GoalSpacePanel({
     }
   }, [
     draftMode,
+    pinnedKeyframeId,
     live.liveKeyframeId,
     session?.cursorKeyframeId,
     selectedId,
@@ -326,9 +336,13 @@ export function GoalSpacePanel({
     client,
     sessionId,
     sessionOpen: Boolean(sessionOpen),
-    liveKeyframeId: live.liveKeyframeId,
+    liveKeyframeId: pinnedKeyframeId ? null : live.liveKeyframeId,
     fallbackFromId:
-      fromId || session?.cursorKeyframeId || session?.keyframes[0]?.keyframeId || null,
+      pinnedKeyframeId ||
+      fromId ||
+      session?.cursorKeyframeId ||
+      session?.keyframes[0]?.keyframeId ||
+      null,
     enabled: draftMode && Boolean(sessionId) && Boolean(sessionOpen),
     onSessionUpdated,
   });
@@ -396,10 +410,33 @@ export function GoalSpacePanel({
 
   const highlight = useMemo(
     () => ({
-      liveId: draftMode ? live.liveKeyframeId : null,
-      cursorId: draftMode ? (session?.cursorKeyframeId ?? null) : null,
+      liveId: draftMode && !pinnedKeyframeId ? live.liveKeyframeId : null,
+      cursorId: draftMode
+        ? (pinnedKeyframeId ?? session?.cursorKeyframeId ?? null)
+        : null,
       selectedId,
-      liveScore: draftMode ? live.liveScore : null,
+      liveScore: draftMode && !pinnedKeyframeId ? live.liveScore : null,
+      pinnedId: draftMode ? pinnedKeyframeId : null,
+      onTogglePin:
+        draftMode && sessionOpen
+          ? (id: string) => {
+              void (async () => {
+                const next = pinnedKeyframeId === id ? null : id;
+                setPinnedKeyframeId(next);
+                if (next) {
+                  setFromId(next);
+                  if (sessionId) {
+                    try {
+                      const s = await client.setCursor(sessionId, next);
+                      setSession(s);
+                    } catch (e) {
+                      setStatus(e instanceof Error ? e.message : String(e));
+                    }
+                  }
+                }
+              })();
+            }
+          : undefined,
     }),
     [
       draftMode,
@@ -407,6 +444,10 @@ export function GoalSpacePanel({
       live.liveScore,
       session?.cursorKeyframeId,
       selectedId,
+      pinnedKeyframeId,
+      sessionOpen,
+      sessionId,
+      client,
     ],
   );
 
@@ -431,6 +472,14 @@ export function GoalSpacePanel({
         ?.screenName ?? null
     );
   }, [live.liveKeyframeId, session]);
+
+  const pinnedScreenName = useMemo(() => {
+    if (!pinnedKeyframeId || !session) return null;
+    return (
+      session.keyframes.find((k) => k.keyframeId === pinnedKeyframeId)
+        ?.screenName ?? null
+    );
+  }, [pinnedKeyframeId, session]);
 
   const selectedKeyframe = useMemo(() => {
     if (!selectedId || !activeGraph) return null;
@@ -825,8 +874,53 @@ export function GoalSpacePanel({
       setStatus(`session ${s.sessionId}`);
       setSelectedId(null);
       setAnnotateDraft(null);
-      setFromId('');
+      setFromId(s.cursorKeyframeId ?? '');
+      setPinnedKeyframeId(null);
       setViewMode('draft');
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCreateFromVersion = async () => {
+    if (!selectedVersion) return;
+    setBusy(true);
+    try {
+      const s = await client.createSession({
+        spaceId: spaceId.trim(),
+        fromVersion: selectedVersion,
+      });
+      setSessionId(s.sessionId);
+      setSession(s);
+      setFromId(s.cursorKeyframeId ?? '');
+      setPinnedKeyframeId(null);
+      setViewMode('draft');
+      setLiveEnabled(true);
+      const cursorId = s.cursorKeyframeId;
+      const kf = cursorId
+        ? s.keyframes.find((k) => k.keyframeId === cursorId)
+        : undefined;
+      if (kf) {
+        const draft = {
+          screenName: kf.screenName,
+          tags: kf.tags ?? [],
+          groupId: kf.groupId ?? '',
+        };
+        setSelectedId(kf.keyframeId);
+        setAnnotateDraft(draft);
+        keyframeSavedSnap.current = JSON.stringify({
+          keyframeId: kf.keyframeId,
+          ...draft,
+        });
+      } else {
+        setSelectedId(null);
+        setAnnotateDraft(null);
+      }
+      setStatus(
+        `已基于 ${selectedVersion} 开启会话 · ${s.keyframes.length} 帧 / ${s.transitions.length} 边`,
+      );
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1177,7 +1271,10 @@ export function GoalSpacePanel({
             版本
             <select
               value={selectedVersion ?? ''}
-              disabled={versionsLoading || versions.length === 0}
+              disabled={
+                versionsLoading ||
+                versions.length === 0
+              }
               onChange={(e) => {
                 setSelectedVersion(e.target.value || null);
                 setSelectedId(null);
@@ -1195,6 +1292,24 @@ export function GoalSpacePanel({
               )}
             </select>
           </label>
+        )}
+        {!draftMode && (
+          <div className="omc-gs-toolbar-btns">
+            <button
+              type="button"
+              className="omc-btn omc-library-run-btn"
+              disabled={
+                busy ||
+                !goalSpaceConnected ||
+                !spaceId ||
+                !selectedVersion
+              }
+              title="克隆当前历史版本为可编辑草稿（会替换同 space 未提交草稿），连接真机截图与 cursor 锚定"
+              onClick={() => void onCreateFromVersion()}
+            >
+              基于此版本开启会话
+            </button>
+          </div>
         )}
         {draftMode && (
           <div className="omc-gs-toolbar-btns">
@@ -1327,8 +1442,14 @@ export function GoalSpacePanel({
         {draftMode ? (
           sessionId ? (
             <span>
-              会话 <code>{sessionId.slice(0, 8)}…</code> · {session?.status ?? '…'} ·{' '}
-              {session?.keyframes.length ?? 0} 帧 /{' '}
+              会话 <code>{sessionId.slice(0, 8)}…</code> · {session?.status ?? '…'}
+              {session?.baseVersion ? (
+                <>
+                  {' '}
+                  · 基于 <code>{session.baseVersion}</code>
+                </>
+              ) : null}{' '}
+              · {session?.keyframes.length ?? 0} 帧 /{' '}
               {session?.transitions.length ?? 0} 边 · guided:{' '}
               {guided.phase}
             </span>
@@ -1357,7 +1478,10 @@ export function GoalSpacePanel({
           liveScreenName={liveScreenName}
           score={live.liveScore}
           rejectReason={live.rejectReason}
+          pinned={Boolean(pinnedKeyframeId)}
+          pinnedScreenName={pinnedScreenName}
           onToggle={setLiveEnabled}
+          onUnpin={() => setPinnedKeyframeId(null)}
         />
       )}
 
