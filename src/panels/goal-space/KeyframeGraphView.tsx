@@ -6,6 +6,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Connection,
   type Edge,
   type Node,
   type NodeTypes,
@@ -31,6 +32,9 @@ type Props = {
    * 关键帧采样：center 跟随选中/live。
    */
   focusMode?: 'center' | 'fit';
+  /** 生长逻辑图时可连线 */
+  nodesConnectable?: boolean;
+  onConnect?: (connection: Connection) => void;
   onNodeClick: (keyframeId: string) => void;
   onEdgeClick?: (payload: {
     transitionId: string;
@@ -154,7 +158,7 @@ function GraphCanvas(props: Props) {
       edges={props.edges}
       nodeTypes={nodeTypes}
       nodesDraggable
-      nodesConnectable={false}
+      nodesConnectable={Boolean(props.nodesConnectable)}
       elementsSelectable
       fitView={focusMode === 'fit'}
       fitViewOptions={{ padding: 0.25 }}
@@ -165,6 +169,7 @@ function GraphCanvas(props: Props) {
           void instance.fitView({ padding: 0.25 });
         }
       }}
+      onConnect={(c) => props.onConnect?.(c)}
       onNodeClick={(_e, node) => props.onNodeClick(node.id)}
       onEdgeClick={(_e, edge) => {
         const data = edge.data as GraphTransitionEdgeData | undefined;
@@ -216,6 +221,8 @@ export function KeyframeGraphView(props: Props) {
             focusKeyframeId={props.focusKeyframeId}
             focusGeneration={props.focusGeneration}
             focusMode={props.focusMode}
+            nodesConnectable={props.nodesConnectable}
+            onConnect={props.onConnect}
             onNodeClick={props.onNodeClick}
             onEdgeClick={props.onEdgeClick}
             onPaneClick={props.onPaneClick}

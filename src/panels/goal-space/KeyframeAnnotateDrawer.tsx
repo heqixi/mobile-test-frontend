@@ -58,6 +58,8 @@ export type KeyframeAnnotateDrawerProps = {
   labeling?: boolean;
   /** 强制只读（默认已发布版本也可编辑） */
   readOnly?: boolean;
+  /** 生长逻辑图节点：隐藏截图笔记等关键帧专属项 */
+  logicMode?: boolean;
   onClose: () => void;
   onChangeScreenName: (screenName: string) => void;
   onChangeGroupId?: (groupId: string) => void;
@@ -180,7 +182,8 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
   const kf = props.keyframe;
   const expanded = Boolean(kf);
   const readOnly = Boolean(props.readOnly);
-  const showSample = Boolean(props.sampleForm) && !readOnly;
+  const logicMode = Boolean(props.logicMode);
+  const showSample = Boolean(props.sampleForm) && !readOnly && !logicMode;
 
   // 默认收缩；仅选中图中节点时展开
   if (!expanded || !kf) {
@@ -207,7 +210,15 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
       aria-expanded={true}
     >
       <header className="omc-gs-drawer-head">
-        <h4>{readOnly ? '节点详情（只读）' : '节点详情'}</h4>
+        <h4>
+          {logicMode
+            ? readOnly
+              ? '逻辑 State（只读）'
+              : '逻辑 State'
+            : readOnly
+              ? '节点详情（只读）'
+              : '节点详情'}
+        </h4>
         <button type="button" className="omc-btn link" onClick={props.onClose}>
           收起
         </button>
@@ -219,21 +230,21 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
 
       {showSample ? <hr className="omc-gs-drawer-sep" /> : null}
 
-      {kf.screenshotUrl && (
+      {!logicMode && kf.screenshotUrl && (
         <div className="omc-gs-drawer-shot">
           <img src={kf.screenshotUrl} alt={kf.screenName} />
         </div>
       )}
 
       <label className="omc-gs-field">
-        屏名
+        {logicMode ? 'State 标签' : '屏名'}
         <div className="omc-gs-screenname-row">
           <input
             value={kf.screenName}
             disabled={readOnly}
             onChange={(e) => props.onChangeScreenName(e.target.value)}
           />
-          {!readOnly && props.onRelabel && (
+          {!readOnly && !logicMode && props.onRelabel && (
             <button
               type="button"
               className="omc-btn"
@@ -294,7 +305,7 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
       )}
 
       <label className="omc-gs-field">
-        标签（逗号分隔）
+        {logicMode ? '判别短语（逗号分隔）' : '标签（逗号分隔）'}
         <input
           value={tagsText}
           disabled={readOnly}
@@ -309,6 +320,7 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
         />
       </label>
 
+      {!logicMode ? (
       <section className="omc-gs-notes">
         <div className="omc-gs-notes-head">
           <h5>备注词条</h5>
@@ -367,16 +379,17 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
           </ul>
         )}
       </section>
+      ) : null}
 
       {!readOnly && props.onAddChild && (
         <section className="omc-gs-drawer-child">
-          <h5>新增子节点 / 边</h5>
+          <h5>{logicMode ? '新增子 State / 边' : '新增子节点 / 边'}</h5>
           <label className="omc-gs-field">
-            子节点名称
+            {logicMode ? '子 State 标签' : '子节点名称'}
             <input
               value={childScreenName}
               onChange={(e) => setChildScreenName(e.target.value)}
-              placeholder="可无截图，如：设置页"
+              placeholder={logicMode ? '如：AI 对话输入态' : '可无截图，如：设置页'}
             />
           </label>
           <label className="omc-gs-field">
@@ -407,7 +420,11 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
               });
             }}
           >
-            {props.addingChild ? '添加中…' : '添加子节点'}
+            {props.addingChild
+              ? '添加中…'
+              : logicMode
+                ? '添加子 State'
+                : '添加子节点'}
           </button>
         </section>
       )}
@@ -422,7 +439,7 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
                 : '修改后自动保存'}
           </span>
         )}
-        {!readOnly && props.onSetAsFrom && (
+        {!readOnly && props.onSetAsFrom && !logicMode && (
           <button
             type="button"
             className="omc-btn"
@@ -440,14 +457,22 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
             onClick={() => {
               if (
                 typeof window !== 'undefined' &&
-                !window.confirm('删除当前关键帧及其相关转移？')
+                !window.confirm(
+                  logicMode
+                    ? '删除当前逻辑 State 及其相关边？'
+                    : '删除当前关键帧及其相关转移？',
+                )
               ) {
                 return;
               }
               void props.onDelete?.();
             }}
           >
-            {props.deleting ? '删除中…' : '删除关键帧'}
+            {props.deleting
+              ? '删除中…'
+              : logicMode
+                ? '删除 State'
+                : '删除关键帧'}
           </button>
         )}
       </div>

@@ -29,6 +29,9 @@ export type SpaceGraphPreviewProps = {
    * 变化时递增 focusGeneration。生长 fit 模式忽略此值做 setCenter。
    */
   centerFocusId?: string | null;
+  /** 生长逻辑图：允许拖线建边 */
+  editableLogic?: boolean;
+  onConnectLogic?: (fromStateId: string, toStateId: string) => void;
   onNodeClick: (nodeId: string) => void;
   onEdgeClick?: (payload: {
     transitionId: string;
@@ -46,6 +49,8 @@ export function SpaceGraphPreview(props: SpaceGraphPreviewProps) {
     highlight,
     resolveScreenshotUrl,
     centerFocusId = null,
+    editableLogic = false,
+    onConnectLogic,
     onNodeClick,
     onEdgeClick,
     onPaneClick,
@@ -121,6 +126,10 @@ export function SpaceGraphPreview(props: SpaceGraphPreviewProps) {
         focusKeyframeId={focusKeyframeId}
         focusGeneration={focusGeneration}
         focusMode={resolved.focusMode}
+        nodesConnectable={editableLogic}
+        onConnect={(c) => {
+          if (c.source && c.target) onConnectLogic?.(c.source, c.target);
+        }}
         onNodeClick={onNodeClick}
         onEdgeClick={onEdgeClick}
         onPaneClick={onPaneClick}
