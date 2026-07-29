@@ -113,6 +113,9 @@ export function ConsoleApp() {
           onPlaygroundExternalRunConsumed={
             orchestrator.clearPlaygroundExternalRun
           }
+          onPlaygroundExternalRunResult={
+            orchestrator.onPlaygroundExternalRunResult
+          }
           guidedCaptureRef={guidedApiRef}
         />
       </div>

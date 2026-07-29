@@ -47,6 +47,11 @@ interface Props {
   /** Agent act_nl → UniversalPlayground externalRunRequest */
   playgroundExternalRun?: PlaygroundExternalRun | null;
   onPlaygroundExternalRunConsumed?: () => void;
+  /** Space Builder explore 等：本地等待 Playground 执行结果（非 agent SSE） */
+  onPlaygroundExternalRunResult?: (
+    id: string,
+    result: { ok: boolean; error?: string; durationMs?: number },
+  ) => void;
   /** Goal Space GuidedCapture：Playground aiAct 后自动生长图 */
   guidedCaptureRef?: MutableRefObject<GuidedCaptureApi | null>;
 }
@@ -59,12 +64,11 @@ function FoldableText({
   collapsedByDefault?: boolean;
 }) {
   const [expanded, setExpanded] = useState(!collapsedByDefault);
-  const needsFold = collapsedByDefault || text.length > 280;
-  if (!needsFold) {
+  // 短于预览窗则无需折叠；避免点「展开全文」内容却不变
+  if (text.length <= 160) {
     return <pre className="omc-agent-chat-text">{text}</pre>;
   }
-  const preview =
-    text.length > 160 ? `${text.slice(0, 160).trimEnd()}…` : text;
+  const preview = `${text.slice(0, 160).trimEnd()}…`;
   return (
     <div className="omc-foldable">
       <pre className="omc-agent-chat-text">{expanded ? text : preview}</pre>
@@ -189,6 +193,7 @@ export function PlaygroundChatPanel({
   onClearAgentChat,
   playgroundExternalRun = null,
   onPlaygroundExternalRunConsumed,
+  onPlaygroundExternalRunResult,
   guidedCaptureRef,
 }: Props) {
   const [ready, setReady] = useState(false);
@@ -288,14 +293,22 @@ export function PlaygroundChatPanel({
         });
         if (agentRunId) {
           pendingAgentRunIdRef.current = null;
-          await agentClient
-            .completePlaygroundRun(agentRunId, {
-              ok: !errorText,
-              durationMs: Date.now() - startedAt,
-              result: summarizePlaygroundResult(result),
-              error: errorText,
-            })
-            .catch(() => undefined);
+          onPlaygroundExternalRunResult?.(agentRunId, {
+            ok: !errorText,
+            durationMs: Date.now() - startedAt,
+            error: errorText,
+          });
+          // Space Builder 本地 id 不以 agent SSE 结算
+          if (!agentRunId.startsWith('sb_explore_')) {
+            await agentClient
+              .completePlaygroundRun(agentRunId, {
+                ok: !errorText,
+                durationMs: Date.now() - startedAt,
+                result: summarizePlaygroundResult(result),
+                error: errorText,
+              })
+              .catch(() => undefined);
+          }
         }
         const guidedAfter = guidedCaptureRef?.current ?? guided;
         if (actLike && actionText && guidedAfter?.enabled) {
@@ -319,13 +332,22 @@ export function PlaygroundChatPanel({
       } catch (error) {
         if (agentRunId) {
           pendingAgentRunIdRef.current = null;
-          await agentClient
-            .completePlaygroundRun(agentRunId, {
-              ok: false,
-              durationMs: Date.now() - startedAt,
-              error: error instanceof Error ? error.message : String(error),
-            })
-            .catch(() => undefined);
+          const errMsg =
+            error instanceof Error ? error.message : String(error);
+          onPlaygroundExternalRunResult?.(agentRunId, {
+            ok: false,
+            durationMs: Date.now() - startedAt,
+            error: errMsg,
+          });
+          if (!agentRunId.startsWith('sb_explore_')) {
+            await agentClient
+              .completePlaygroundRun(agentRunId, {
+                ok: false,
+                durationMs: Date.now() - startedAt,
+                error: errMsg,
+              })
+              .catch(() => undefined);
+          }
         }
         const guidedAfter = guidedCaptureRef?.current ?? guided;
         if (actLike && actionText && guidedAfter?.enabled) {
@@ -341,7 +363,7 @@ export function PlaygroundChatPanel({
       }
     };
     return sdk;
-  }, [playgroundUrl, guidedCaptureRef]);
+  }, [playgroundUrl, guidedCaptureRef, onPlaygroundExternalRunResult]);
 
   useEffect(() => {
     if (!playgroundExternalRun?.id || !playgroundExternalRun.command) return;
@@ -350,7 +372,11 @@ export function PlaygroundChatPanel({
     setExternalRunRequest({
       id: playgroundExternalRun.id,
       value: { type: 'aiAct', prompt: playgroundExternalRun.command },
-      displayContent: `[Agent] ${playgroundExternalRun.command}${
+      displayContent: `${
+        playgroundExternalRun.id.startsWith('sb_explore_')
+          ? '[Space Builder · explore]'
+          : '[Agent]'
+      } ${playgroundExternalRun.command}${
         playgroundExternalRun.actionKind
           ? ` · ${playgroundExternalRun.actionKind}`
           : ''

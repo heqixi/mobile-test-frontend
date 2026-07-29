@@ -412,6 +412,59 @@ export function useOrchestrator() {
     actionKind?: string;
     maxActions?: number;
   } | null>(null);
+  const playgroundWaitersRef = useRef(
+    new Map<
+      string,
+      {
+        resolve: (r: {
+          ok: boolean;
+          error?: string;
+          durationMs?: number;
+        }) => void;
+      }
+    >(),
+  );
+
+  const runPlaygroundAct = useCallback(
+    (command: string, opts?: { maxActions?: number; actionKind?: string }) => {
+      const id = `sb_explore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      return new Promise<{
+        ok: boolean;
+        error?: string;
+        durationMs?: number;
+      }>((resolve) => {
+        playgroundWaitersRef.current.set(id, { resolve });
+        setPlaygroundExternalRun({
+          id,
+          command,
+          actionKind: opts?.actionKind ?? 'explore',
+          maxActions: opts?.maxActions,
+        });
+        window.setTimeout(() => {
+          const w = playgroundWaitersRef.current.get(id);
+          if (w) {
+            playgroundWaitersRef.current.delete(id);
+            w.resolve({ ok: false, error: 'playground act timeout (120s)' });
+          }
+        }, 120_000);
+      });
+    },
+    [],
+  );
+
+  const onPlaygroundExternalRunResult = useCallback(
+    (
+      id: string,
+      result: { ok: boolean; error?: string; durationMs?: number },
+    ) => {
+      const w = playgroundWaitersRef.current.get(id);
+      if (w) {
+        playgroundWaitersRef.current.delete(id);
+        w.resolve(result);
+      }
+    },
+    [],
+  );
   const activeStreamIdRef = useRef<string | null>(null);
   const agentAbortRequestedRef = useRef(false);
   /** 整案连跑世代号；单步运行时递增以取消进行中的 for 循环 */
@@ -1389,6 +1442,26 @@ export function useOrchestrator() {
     setAgentChatMessages([]);
     activeStreamIdRef.current = null;
   }, []);
+
+  const appendAgentChat = useCallback(
+    (msg: Omit<AgentChatMessage, 'id' | 'at'> & { id?: string; at?: string }) => {
+      const item: AgentChatMessage = {
+        id: msg.id ?? `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        at: msg.at ?? new Date().toISOString(),
+        role: msg.role,
+        text: msg.text,
+        eventType: msg.eventType,
+        streamId: msg.streamId,
+        verdict: msg.verdict,
+        collapsedByDefault: msg.collapsedByDefault,
+        imageUrl: msg.imageUrl,
+        fileUrl: msg.fileUrl,
+        localPath: msg.localPath,
+      };
+      setAgentChatMessages((prev) => [...prev, item]);
+    },
+    [],
+  );
 
   /** 确保用例已编译，返回 Instruction[]；并同步到当前面板状态 */
   const ensureLibraryCompiled = useCallback(
@@ -2959,7 +3032,10 @@ export function useOrchestrator() {
     agentChatMessages,
     agentSseOk,
     clearAgentChat,
+    appendAgentChat,
     playgroundExternalRun,
     clearPlaygroundExternalRun: () => setPlaygroundExternalRun(null),
+    runPlaygroundAct,
+    onPlaygroundExternalRunResult,
   };
 }
