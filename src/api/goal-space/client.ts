@@ -547,6 +547,20 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       }>(baseUrl, 'POST', '/api/goal-space/retrieve', body),
 
     /** Space Builder：按用例库用例生长图（不是跑 agent 执行用例） */
+    listBuilderRuns: (spaceId: string) =>
+      request<
+        Array<{
+          runId: string;
+          status: string;
+          mode: string;
+          updatedAt: string;
+          coverage?: number;
+        }>
+      >(
+        baseUrl,
+        'GET',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs`,
+      ),
     createBuilderRun: (
       spaceId: string,
       input: {
@@ -612,6 +626,31 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
           observation: body.observation ?? body.sampleObservation,
           liveScreen: body.liveScreen,
         },
+      ),
+    patchBuilderDraft: (
+      spaceId: string,
+      runId: string,
+      draft: {
+        groups: Array<{ id: string; label: string }>;
+        states: Array<{
+          id: string;
+          groupId: string;
+          label: string;
+          discriminators?: string[];
+        }>;
+        edges: Array<{
+          id: string;
+          fromStateId: string;
+          toStateId: string;
+          action: string;
+        }>;
+      },
+    ) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'PUT',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/draft`,
+        { draft },
       ),
     /** @deprecated 用 reportBuilderDevice */
     tickBuilderRun: (
