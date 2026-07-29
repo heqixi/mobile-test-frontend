@@ -68,6 +68,12 @@ export type GoalSpaceSessionDto = {
   baseVersion?: string;
   groups?: SpaceGroupDto[];
   states?: SpaceStateDto[];
+  edges?: Array<{
+    id: string;
+    fromStateId: string;
+    toStateId: string;
+    action: string;
+  }>;
   keyframes: Array<{
     keyframeId: string;
     screenName: string;
@@ -172,6 +178,12 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       displayName?: string;
       appPackage?: string;
       fromVersion?: string;
+      seedGroups?: Array<{
+        id: string;
+        label: string;
+        aliases?: string[];
+        color?: string;
+      }>;
     }) =>
       request<GoalSpaceSessionDto>(
         baseUrl,
@@ -533,7 +545,232 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         textMarkdown: string;
         diagnostics?: { strategyUsed?: string; currentKeyframeId?: string };
       }>(baseUrl, 'POST', '/api/goal-space/retrieve', body),
+
+    /** Space Builder：按用例库用例生长图（不是跑 agent 执行用例） */
+    createBuilderRun: (
+      spaceId: string,
+      input: {
+        mode?: 'llm' | 'device';
+        sessionId?: string;
+        fromVersion?: string;
+        maxCases?: number;
+        levels?: string[];
+        liveScreen?: {
+          screenshotBase64?: string;
+          capturedAt?: string;
+        };
+        libraryCases?: Array<{
+          caseId: string;
+          title: string;
+          path?: string[];
+          preconditions?: string;
+          stepsText: string;
+          expectedText: string;
+          priority?: string;
+        }>;
+      },
+    ) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs`,
+        input,
+      ),
+    getBuilderRun: (spaceId: string, runId: string) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'GET',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}`,
+      ),
+    readBuilderEnvelopes: (
+      spaceId: string,
+      runId: string,
+      fromCursor = 0,
+    ) =>
+      request<{ envelopes: GoalSpaceBuilderEnvelopeDto[] }>(
+        baseUrl,
+        'GET',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/envelopes?fromCursor=${encodeURIComponent(String(fromCursor))}`,
+      ),
+    reportBuilderDevice: (
+      spaceId: string,
+      runId: string,
+      body: {
+        observation: unknown;
+        sampleObservation?: unknown;
+        liveScreen?: {
+          screenshotBase64?: string;
+          capturedAt?: string;
+        };
+      },
+    ) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/device-results`,
+        {
+          observation: body.observation ?? body.sampleObservation,
+          liveScreen: body.liveScreen,
+        },
+      ),
+    /** @deprecated 用 reportBuilderDevice */
+    tickBuilderRun: (
+      spaceId: string,
+      runId: string,
+      body?: {
+        sampleObservation?: unknown;
+        liveScreen?: {
+          screenshotBase64?: string;
+          keyframeId?: string;
+          matchedStateId?: string;
+          screenSummary?: string;
+          capturedAt?: string;
+        };
+      },
+    ) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/tick`,
+        body ?? {},
+      ),
+    /** @deprecated */
+    startBuilderRun: (spaceId: string, runId: string, maxTicks?: number) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/start`,
+        { maxTicks },
+      ),
+    cancelBuilderRun: (spaceId: string, runId: string) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/cancel`,
+        {},
+      ),
   };
 }
+
+export type GoalSpaceBuilderEnvelopeDto = {
+  envelopeId: string;
+  runId: string;
+  groupId: string;
+  correlationId: string;
+  cursor: number;
+  summary?: {
+    kind: string;
+    text: string;
+    refs?: Record<string, string>;
+  };
+};
+
+export type GoalSpaceBuilderTurnDto =
+  | {
+      kind: 'propose';
+      at: string;
+      caseId: string;
+      stepIndex: number;
+      proposal: {
+        strategy: string;
+        evidence: string;
+        [key: string]: unknown;
+      };
+      llm?: { prompt: string; response: string };
+    }
+  | {
+      kind: 'sample_verify';
+      at: string;
+      plan: unknown;
+      observation: { result: string; evidence: string; [key: string]: unknown };
+    }
+  | {
+      kind: 'commit';
+      at: string;
+      addedStateIds: string[];
+      addedEdgeIds: string[];
+      stepBinding?: unknown;
+    }
+  | {
+      kind: 'case_advance';
+      at: string;
+      fromCaseId: string;
+      toCaseId?: string;
+    };
+
+export type GoalSpaceBuilderRunDto = {
+  runId: string;
+  status: string;
+  mode: string;
+  spaceId?: string;
+  sessionId?: string;
+  draft?: {
+    groups: Array<{ id: string; label: string }>;
+    states: Array<{
+      id: string;
+      groupId: string;
+      label: string;
+      discriminators?: string[];
+    }>;
+    edges: Array<{
+      id: string;
+      fromStateId: string;
+      toStateId: string;
+      action: string;
+    }>;
+  };
+  draftStats: { groups: number; states: number; edges: number };
+  coverage?: { bound: number; total: number; ratio: number };
+  awaitingDevice?: boolean;
+  pendingDevice?: {
+    planId: string;
+    kind: string;
+    commands: string[];
+    expectLabel?: string;
+  };
+  episode?: {
+    status: string;
+    caseCursor: { caseId: string; stepIndex: number; totalSteps: number };
+    locus?: { stateId?: string; groupId?: string };
+    pendingProposal?: {
+      strategy: string;
+      delta?: {
+        groups?: Array<{ id?: string; label: string }>;
+        states?: Array<{
+          id?: string;
+          groupId: string;
+          label: string;
+          discriminators?: string[];
+        }>;
+        edges?: Array<{
+          id?: string;
+          fromStateId: string;
+          toStateId: string;
+          action: string;
+        }>;
+      };
+      stepBinding?: unknown;
+      exploreHint?: {
+        midsceneCommands: string[];
+        goal?: string;
+        expectScreenHints?: string[];
+      };
+      verifyHint?: unknown;
+    };
+  };
+  turnCount?: number;
+  lastError?: string;
+  queueRemaining?: number;
+  envelopes?: GoalSpaceBuilderEnvelopeDto[];
+};
+
+export type GoalSpaceBuilderRunDetailDto = GoalSpaceBuilderRunDto & {
+  turnsTail?: GoalSpaceBuilderTurnDto[];
+  compiled?: {
+    coverage: { bound: number; total: number; ratio: number };
+    cases?: Array<{ caseId: string }>;
+    unmapped?: Array<{ caseId: string; stepIndex: number }>;
+  };
+};
 
 export type GoalSpaceClient = ReturnType<typeof createGoalSpaceClient>;
