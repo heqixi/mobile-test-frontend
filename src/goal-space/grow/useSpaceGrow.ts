@@ -16,6 +16,22 @@ import {
   type SpaceGraphViewModel,
 } from './spaceGraphProjector.js';
 
+export type LogicDraftSlice = {
+  groups: Array<{ id: string; label: string }>;
+  states: Array<{
+    id: string;
+    groupId: string;
+    label: string;
+    discriminators?: string[];
+  }>;
+  edges: Array<{
+    id: string;
+    fromStateId: string;
+    toStateId: string;
+    action: string;
+  }>;
+};
+
 export type UseSpaceGrowArgs = {
   client: GoalSpaceClient;
   device: DeviceVerifyPort;
@@ -29,6 +45,24 @@ export type UseSpaceGrowArgs = {
   onSessionRefresh?: (sessionId: string) => Promise<void>;
 };
 
+function draftFromViewModel(vm: SpaceGraphViewModel): LogicDraftSlice {
+  return {
+    groups: vm.groups.map((g) => ({ id: g.id, label: g.label })),
+    states: vm.states.map((s) => ({
+      id: s.id,
+      groupId: s.groupId,
+      label: s.label,
+      discriminators: s.discriminators,
+    })),
+    edges: vm.edges.map((e) => ({
+      id: e.id,
+      fromStateId: e.fromStateId,
+      toStateId: e.toStateId,
+      action: e.action,
+    })),
+  };
+}
+
 export function useSpaceGrow(args: UseSpaceGrowArgs) {
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -37,37 +71,81 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [viewModel, setViewModel] = useState<SpaceGraphViewModel | null>(null);
   const [previewCaseId, setPreviewCaseId] = useState<string | null>(null);
+  const [draftSaving, setDraftSaving] = useState(false);
 
   const pausedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const argsRef = useRef(args);
   argsRef.current = args;
+  const runIdRef = useRef<string | null>(null);
+  runIdRef.current = runId;
+  const busyRef = useRef(false);
+  busyRef.current = busy;
 
   const applySnapshot = useCallback(
     (run: Parameters<typeof projectSpaceGraphViewModel>[0]) => {
       if (run && 'runId' in run && run.runId) {
         setRunId(run.runId);
+        runIdRef.current = run.runId;
       }
-      const draftN = run?.draft?.states?.length ?? 0;
-      const draftE = run?.draft?.edges?.length ?? 0;
-      const stats = run?.draftStats;
       const vm = projectSpaceGraphViewModel(run);
-      console.log('[SB:graph] snapshot', {
-        runId: run && 'runId' in run ? run.runId : undefined,
-        ep: run?.episode?.status,
-        caseId: run?.episode?.caseCursor?.caseId,
-        draftStates: draftN,
-        draftEdges: draftE,
-        draftStats: stats,
-        draftIds: run?.draft?.states?.map((s) => s.id),
-        vmStates: vm?.states.length ?? 0,
-        vmEdges: vm?.edges.length ?? 0,
-        vmIds: vm?.states.map((s) => s.id),
-        pendingIds: vm?.pendingStateIds,
-      });
       if (vm) setViewModel(vm);
     },
     [],
+  );
+
+  const viewModelRef = useRef(viewModel);
+  viewModelRef.current = viewModel;
+
+  const patchDraft = useCallback(
+    async (
+      next:
+        | LogicDraftSlice
+        | ((prev: LogicDraftSlice) => LogicDraftSlice),
+    ) => {
+      const a = argsRef.current;
+      const rid = runIdRef.current;
+      const spaceId = a.spaceId.trim();
+      if (!rid || !spaceId) {
+        throw new Error('无活跃 builder run，无法改图');
+      }
+      const vm = viewModelRef.current;
+      const base = vm
+        ? draftFromViewModel(vm)
+        : {
+            groups: [{ id: 'g_default', label: '默认分区' }],
+            states: [],
+            edges: [],
+          };
+      const draft = typeof next === 'function' ? next(base) : next;
+      setViewModel({
+        groups: draft.groups,
+        states: draft.states,
+        edges: draft.edges,
+        pendingStateIds: [],
+        pendingEdgeIds: [],
+        meta: {
+          runId: rid,
+          caseId: vm?.meta.caseId,
+          episodeStatus: vm?.meta.episodeStatus,
+          draftStats: {
+            states: draft.states.length,
+            edges: draft.edges.length,
+          },
+        },
+      });
+      setDraftSaving(true);
+      try {
+        const saved = await a.client.patchBuilderDraft(spaceId, rid, draft);
+        applySnapshot(saved);
+        if (saved.sessionId) {
+          await a.onSessionRefresh?.(saved.sessionId);
+        }
+      } finally {
+        setDraftSaving(false);
+      }
+    },
+    [applySnapshot],
   );
 
   const start = useCallback(async () => {
@@ -85,6 +163,7 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
     setCoverage(null);
     setViewModel(null);
     setRunId(null);
+    runIdRef.current = null;
     a.onClearChat?.();
     a.onChat?.({
       role: 'system',
@@ -169,7 +248,7 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       setPaused(false);
       pausedRef.current = false;
       abortRef.current = null;
-      setRunId(null);
+      // 保留 runId + viewModel，便于生长中/结束后继续改图
     }
   }, [applySnapshot]);
 
@@ -209,6 +288,51 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
     setStatusLine('正在停止生长…');
   }, [runId]);
 
+  /**
+   * 选中 Space 时加载最近一次 builder-run 的 draft 到预览。
+   * 生长草稿落在 builder-runs/，不会自动进 session；无此步则选中后图空白。
+   */
+  const hydrateLatestRun = useCallback(async (targetSpaceId?: string) => {
+    const a = argsRef.current;
+    const sid = (targetSpaceId ?? a.spaceId).trim();
+    if (!sid) {
+      setViewModel(null);
+      setRunId(null);
+      runIdRef.current = null;
+      setCoverage(null);
+      return;
+    }
+    if (busyRef.current) return;
+    try {
+      const runs = await a.client.listBuilderRuns(sid);
+      const head = runs[0];
+      if (!head) {
+        setViewModel(null);
+        setRunId(null);
+        runIdRef.current = null;
+        setCoverage(null);
+        setStatusLine('该 Space 尚无 builder-run 草稿');
+        return;
+      }
+      const detail = await a.client.getBuilderRun(sid, head.runId);
+      applySnapshot(detail);
+      const cov = detail.coverage ?? detail.compiled?.coverage;
+      setCoverage(
+        cov
+          ? `coverage ${(cov.ratio * 100).toFixed(0)}% (${cov.bound}/${cov.total}) · S=${detail.draftStats?.states ?? detail.draft?.states?.length ?? 0} E=${detail.draftStats?.edges ?? detail.draft?.edges?.length ?? 0}`
+          : `run ${detail.runId} · ${detail.status} · S=${detail.draft?.states?.length ?? 0} E=${detail.draft?.edges?.length ?? 0}`,
+      );
+      setStatusLine(
+        `已加载 builder-run ${detail.runId}（${detail.status}）· S=${detail.draft?.states?.length ?? 0} E=${detail.draft?.edges?.length ?? 0}`,
+      );
+    } catch (e) {
+      setViewModel(null);
+      setRunId(null);
+      runIdRef.current = null;
+      setStatusLine(e instanceof Error ? e.message : String(e));
+    }
+  }, [applySnapshot]);
+
   return useMemo(
     () => ({
       busy,
@@ -218,10 +342,13 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       statusLine,
       viewModel,
       previewCaseId,
+      draftSaving,
       start,
       pause,
       resume,
       stop,
+      patchDraft,
+      hydrateLatestRun,
     }),
     [
       busy,
@@ -231,10 +358,13 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       statusLine,
       viewModel,
       previewCaseId,
+      draftSaving,
       start,
       pause,
       resume,
       stop,
+      patchDraft,
+      hydrateLatestRun,
     ],
   );
 }
