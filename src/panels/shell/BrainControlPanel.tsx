@@ -79,8 +79,7 @@ export function BrainControlPanel({
           onLibraryUrlChange={orchestrator.setLibraryUrl}
           libraryConnected={Boolean(orchestrator.libraryStatus?.connected)}
           libraryBusy={orchestrator.loading}
-          libraryCaseCount={orchestrator.libraryList.length}
-          libraryCaseIds={orchestrator.libraryList.map((c) => c.caseId)}
+          libraryList={orchestrator.libraryList}
           onConnectCaseLibrary={orchestrator.connectCaseLibrary}
           onDisconnectCaseLibrary={orchestrator.disconnectCaseLibrary}
           onRefreshCaseLibrary={orchestrator.refreshLibraryList}
