@@ -75,6 +75,19 @@ export function BrainControlPanel({
           activeGoalSpaceId={orchestrator.activeGoalSpaceId}
           onActiveGoalSpaceIdChange={orchestrator.setActiveGoalSpaceId}
           onGuidedApiChange={onGuidedApiChange}
+          libraryUrl={orchestrator.libraryUrl}
+          onLibraryUrlChange={orchestrator.setLibraryUrl}
+          libraryConnected={Boolean(orchestrator.libraryStatus?.connected)}
+          libraryBusy={orchestrator.loading}
+          libraryCaseCount={orchestrator.libraryList.length}
+          libraryCaseIds={orchestrator.libraryList.map((c) => c.caseId)}
+          onConnectCaseLibrary={orchestrator.connectCaseLibrary}
+          onDisconnectCaseLibrary={orchestrator.disconnectCaseLibrary}
+          onRefreshCaseLibrary={orchestrator.refreshLibraryList}
+          onRefreshGoalSpaces={orchestrator.refreshGoalSpaceSpaces}
+          onAppendAgentChat={orchestrator.appendAgentChat}
+          onClearAgentChat={orchestrator.clearAgentChat}
+          onRunPlaygroundAct={orchestrator.runPlaygroundAct}
         />
       ) : (
         <CaseVizPanel {...orchestrator} />

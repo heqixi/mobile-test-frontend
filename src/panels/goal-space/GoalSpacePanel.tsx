@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { caseClient } from '../../api/case/client';
+import type { ConnectedCaseDetailDto } from '../../types/console';
 import {
   createGoalSpaceClient,
   type GoalSpaceGraphDto,
@@ -8,10 +10,13 @@ import {
   type KeyframeNoteDto,
 } from '../../api/goal-space/client';
 import { executorClient } from '../../api/executor/client';
+import {
+  createPlaygroundDeviceVerify,
+  useSpaceGrow,
+} from '../../goal-space/grow';
 import { KeyframeAnnotateDrawer } from './KeyframeAnnotateDrawer';
-import { KeyframeGraphView } from './KeyframeGraphView';
 import { LiveMatchStatusBar } from './LiveMatchStatusBar';
-import { useGraphProjection } from './useGraphProjection';
+import { SpaceGraphPreview } from './SpaceGraphPreview';
 import {
   useGuidedCapture,
   type GuidedCaptureApi,
@@ -31,6 +36,31 @@ export type GoalSpacePanelBindProps = {
   activeGoalSpaceId: string | null;
   onActiveGoalSpaceIdChange: (spaceId: string) => void;
   onGuidedApiChange?: (api: GuidedCaptureApi | null) => void;
+  /** 用例库（与用例面板共享全局连接） */
+  libraryUrl: string;
+  onLibraryUrlChange: (url: string) => void;
+  libraryConnected: boolean;
+  libraryBusy?: boolean;
+  libraryCaseCount?: number;
+  libraryCaseIds?: string[];
+  onConnectCaseLibrary: () => void | Promise<void>;
+  onDisconnectCaseLibrary: () => void | Promise<void>;
+  onRefreshCaseLibrary: () => void | Promise<void>;
+  /** 绑定新建 Space 后刷新列表 */
+  onRefreshGoalSpaces?: () => void | Promise<unknown>;
+  /** 推送到中间 Agent 对话流 */
+  onAppendAgentChat?: (
+    msg: Omit<
+      import('../../types/console').AgentChatMessage,
+      'id' | 'at'
+    > & { id?: string; at?: string },
+  ) => void;
+  onClearAgentChat?: () => void;
+  /** 在控机 Playground 面板执行 midscene（带实时 UI） */
+  onRunPlaygroundAct?: (
+    command: string,
+    opts?: { maxActions?: number; actionKind?: string },
+  ) => Promise<{ ok: boolean; error?: string; durationMs?: number }>;
 };
 
 export function GoalSpacePanel({
@@ -40,6 +70,19 @@ export function GoalSpacePanel({
   activeGoalSpaceId,
   onActiveGoalSpaceIdChange,
   onGuidedApiChange,
+  libraryUrl,
+  onLibraryUrlChange,
+  libraryConnected,
+  libraryBusy,
+  libraryCaseCount,
+  libraryCaseIds,
+  onConnectCaseLibrary,
+  onDisconnectCaseLibrary,
+  onRefreshCaseLibrary,
+  onRefreshGoalSpaces,
+  onAppendAgentChat,
+  onClearAgentChat,
+  onRunPlaygroundAct,
 }: GoalSpacePanelBindProps) {
   const client = useMemo(
     () => createGoalSpaceClient({ baseUrl: goalSpaceUrl }),
@@ -78,7 +121,19 @@ export function GoalSpacePanel({
   const [addingGroup, setAddingGroup] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [pinnedKeyframeId, setPinnedKeyframeId] = useState<string | null>(null);
-  const [focusGeneration, setFocusGeneration] = useState(0);
+  /** 用例采样目标 Space：必须先显式绑定 */
+  const [samplingBoundSpaceId, setSamplingBoundSpaceId] = useState<string | null>(
+    null,
+  );
+  const [bindPanelOpen, setBindPanelOpen] = useState(false);
+  const [bindMode, setBindMode] = useState<'new' | 'existing'>('new');
+  const [bindNewName, setBindNewName] = useState('');
+  const [bindExistingId, setBindExistingId] = useState('');
+  const [bindBusy, setBindBusy] = useState(false);
+  const [previewCaseId, setPreviewCaseId] = useState<string | null>(null);
+  const [previewDetail, setPreviewDetail] =
+    useState<ConnectedCaseDetailDto | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [summaryOverview, setSummaryOverview] = useState('');
   const [summaryKeywords, setSummaryKeywords] = useState('');
   const [summaryFlows, setSummaryFlows] = useState('');
@@ -90,7 +145,6 @@ export function GoalSpacePanel({
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
-  const lastFocusId = useRef<string | null>(null);
   const keyframeSavedSnap = useRef('');
   const edgeSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>(
     {},
@@ -306,26 +360,66 @@ export function GoalSpacePanel({
     if (live.liveKeyframeId) setFromId(live.liveKeyframeId);
   }, [live.liveKeyframeId, pinnedKeyframeId]);
 
-  useEffect(() => {
-    const focus = draftMode
-      ? (pinnedKeyframeId ??
-        live.liveKeyframeId ??
-        session?.cursorKeyframeId ??
-        selectedId)
-      : selectedId;
-    if (focus && focus !== lastFocusId.current) {
-      lastFocusId.current = focus;
-      setFocusGeneration((n) => n + 1);
-    }
-  }, [
-    draftMode,
-    pinnedKeyframeId,
-    live.liveKeyframeId,
-    session?.cursorKeyframeId,
-    selectedId,
-  ]);
-
   const sessionOpen = session?.status === 'open';
+
+  const graphCenterFocusId = draftMode
+    ? (pinnedKeyframeId ??
+      live.liveKeyframeId ??
+      session?.cursorKeyframeId ??
+      selectedId)
+    : selectedId;
+
+  const loadPreviewCaseRef = useRef<(caseId: string) => Promise<void>>(
+    async () => undefined,
+  );
+
+  const deviceVerify = useMemo(
+    () =>
+      createPlaygroundDeviceVerify({
+        runPlaygroundAct: onRunPlaygroundAct,
+        freeformExecute: (command, opts) =>
+          executorClient.freeformExecute(command, opts),
+        getDeviceScreenshot: () => executorClient.getDeviceScreenshot(),
+      }),
+    [onRunPlaygroundAct],
+  );
+
+  const grow = useSpaceGrow({
+    client,
+    device: deviceVerify,
+    spaceId,
+    libraryCaseIds,
+    ensureSessionId: async () => {
+      if (sessionOpen && sessionId) return sessionId;
+      const meta = (goalSpaceSpaces ?? []).find(
+        (s) => s.spaceId === spaceId.trim(),
+      );
+      const s = await client.createSession({
+        spaceId: spaceId.trim(),
+        displayName: meta?.displayName,
+        fromVersion: meta?.latestVersion ?? selectedVersion ?? undefined,
+        seedGroups: meta?.latestVersion
+          ? undefined
+          : [{ id: 'g_default', label: '默认分区' }],
+      });
+      setSessionId(s.sessionId);
+      setSession(s);
+      setViewMode('draft');
+      return s.sessionId;
+    },
+    onChat: (msg) => onAppendAgentChat?.(msg),
+    onClearChat: onClearAgentChat,
+    onCaseChange: (caseId) => {
+      void loadPreviewCaseRef.current(caseId);
+    },
+    onSessionRefresh: async (sid) => {
+      await refreshSession(sid, { syncFromFromCursor: false });
+    },
+  });
+
+  useEffect(() => {
+    if (grow.statusLine != null) setStatus(grow.statusLine);
+  }, [grow.statusLine]);
 
   const onSessionUpdated = useCallback((s: GoalSpaceSessionDto) => {
     setSession(s);
@@ -451,19 +545,27 @@ export function GoalSpacePanel({
     ],
   );
 
-  const { nodes, edges, focusKeyframeId } = useGraphProjection(
-    activeGraph
-      ? {
-          groups: activeGraph.groups,
-          keyframes: activeGraph.keyframes,
-          transitions: activeGraph.transitions,
-          cursorKeyframeId:
-            draftMode && session ? session.cursorKeyframeId : undefined,
-        }
-      : null,
-    highlight,
-    resolveScreenshotUrl,
-  );
+  const sessionLogic = useMemo(() => {
+    if (!session?.states?.length) return null;
+    return {
+      groups: session.groups,
+      states: session.states,
+      edges: session.edges ?? [],
+      pendingStateIds: [] as string[],
+      pendingEdgeIds: [] as string[],
+    };
+  }, [session?.groups, session?.states, session?.edges]);
+
+  const keyframeGraph = useMemo(() => {
+    if (!activeGraph) return null;
+    return {
+      groups: activeGraph.groups,
+      keyframes: activeGraph.keyframes,
+      transitions: activeGraph.transitions,
+      cursorKeyframeId:
+        draftMode && session ? session.cursorKeyframeId : undefined,
+    };
+  }, [activeGraph, draftMode, session?.cursorKeyframeId]);
 
   const liveScreenName = useMemo(() => {
     if (!live.liveKeyframeId || !session) return null;
@@ -1206,66 +1308,388 @@ export function GoalSpacePanel({
     }
   };
 
+  const libraryBusyFlag = Boolean(libraryBusy);
+  const samplingBound =
+    Boolean(samplingBoundSpaceId) &&
+    samplingBoundSpaceId === spaceId;
+  const canGrowFromCases =
+    goalSpaceConnected &&
+    samplingBound &&
+    libraryConnected &&
+    (libraryCaseCount ?? 0) > 0 &&
+    !grow.busy &&
+    !libraryBusyFlag &&
+    !bindBusy;
+
+  const slugSpaceId = (name: string) => {
+    const base = name
+      .trim()
+      .toLowerCase()
+      .replace(/[^\u4e00-\u9fa5a-z0-9]+/gi, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 32);
+    const tail = Date.now().toString(36);
+    return base ? `${base}_${tail}` : `space_${tail}`;
+  };
+
+  const onConfirmBindTargetSpace = async () => {
+    if (!goalSpaceConnected) {
+      setStatus('请先连接 Goal Space 服务');
+      return;
+    }
+    setBindBusy(true);
+    try {
+      if (bindMode === 'new') {
+        const displayName = bindNewName.trim() || '用例采样 Space';
+        const newId = slugSpaceId(displayName);
+        const s = await client.createSession({
+          spaceId: newId,
+          displayName,
+          seedGroups: [
+            {
+              id: 'g_default',
+              label: '默认分区',
+            },
+          ],
+        });
+        await onRefreshGoalSpaces?.();
+        onActiveGoalSpaceIdChange(newId);
+        setSamplingBoundSpaceId(newId);
+        setSessionId(s.sessionId);
+        setSession(s);
+        setSelectedId(null);
+        setAnnotateDraft(null);
+        setFromId(s.cursorKeyframeId ?? '');
+        setPinnedKeyframeId(null);
+        setViewMode('draft');
+        setStatus(`已新建并绑定 Space「${displayName}」(${newId})`);
+      } else {
+        const id = (bindExistingId || spaceId).trim();
+        if (!id) {
+          setStatus('请选择历史 Space');
+          return;
+        }
+        const meta = (goalSpaceSpaces ?? []).find((s) => s.spaceId === id);
+        const s = await client.createSession({
+          spaceId: id,
+          displayName: meta?.displayName,
+          fromVersion: meta?.latestVersion,
+          seedGroups: meta?.latestVersion
+            ? undefined
+            : [{ id: 'g_default', label: '默认分区' }],
+        });
+        onActiveGoalSpaceIdChange(id);
+        setSamplingBoundSpaceId(id);
+        setSessionId(s.sessionId);
+        setSession(s);
+        setSelectedId(null);
+        setAnnotateDraft(null);
+        setFromId(s.cursorKeyframeId ?? '');
+        setPinnedKeyframeId(null);
+        setViewMode('draft');
+        setStatus(
+          meta?.latestVersion
+            ? `已绑定历史 Space ${id}（基于 ${meta.latestVersion}）`
+            : `已绑定历史 Space ${id}（空草稿）`,
+        );
+      }
+      setBindPanelOpen(false);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBindBusy(false);
+    }
+  };
+
+  const loadPreviewCase = useCallback(async (caseId: string) => {
+    setPreviewCaseId(caseId);
+    setPreviewLoading(true);
+    try {
+      const d = await caseClient.connectorCase(caseId);
+      setPreviewDetail(d);
+    } catch {
+      setPreviewDetail(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, []);
+  loadPreviewCaseRef.current = loadPreviewCase;
+
+  /** 基于用例库弱监督生长 Space：编排在 useSpaceGrow，面板只发意图 */
+  const onGrowSpaceFromCases = () => {
+    if (!samplingBound || !spaceId.trim()) {
+      setStatus('请先点击「绑定目标 Space」');
+      setBindPanelOpen(true);
+      return;
+    }
+    if (!canGrowFromCases) return;
+    void grow.start();
+  };
+
+  const onPauseGrow = () => grow.pause();
+  const onResumeGrow = () => grow.resume();
+  const onStopGrow = () => grow.stop();
   return (
     <div className="omc-panel omc-goal-space-panel">
-      {!goalSpaceConnected || !spaceId ? (
+      {!goalSpaceConnected ? (
         <p className="omc-muted">
-          请先在「用例面板」连接 Goal Space 并勾选至少一个 space，再设采样主
-          space。
+          请先在「用例面板」连接 Goal Space 服务，再回到本页绑定采样目标
+          Space。
         </p>
       ) : null}
-      <div className="omc-gs-toolbar">
-        <label className="omc-gs-field inline">
-          采样 space
-          <select
-            value={spaceId}
-            disabled={
-              !goalSpaceConnected ||
-              (Boolean(sessionId) && sessionOpen) ||
-              (goalSpaceSpaces?.length ?? 0) === 0
-            }
-            onChange={(e) => onActiveGoalSpaceIdChange(e.target.value)}
-          >
-            {(goalSpaceSpaces?.length ?? 0) === 0 ? (
-              <option value="">无可用 space</option>
-            ) : (
-              (goalSpaceSpaces ?? []).map((s) => (
-                <option key={s.spaceId} value={s.spaceId}>
-                  {s.displayName || s.spaceId}
-                  {s.latestVersion ? ` · ${s.latestVersion}` : ''}
-                </option>
-              ))
-            )}
-          </select>
-        </label>
-        <span className="omc-muted omc-gs-bind-url" title={goalSpaceUrl}>
-          {goalSpaceUrl.replace(/^https?:\/\//, '')}
-        </span>
-        <div className="omc-gs-mode-toggle" role="group" aria-label="视图模式">
-          <button
-            type="button"
-            className={`omc-btn${draftMode ? ' omc-gs-mode-active' : ''}`}
-            onClick={() => {
-              setViewMode('draft');
-              setSelectedId(null);
-              setAnnotateDraft(null);
-            }}
-          >
-            采样草稿
-          </button>
-          <button
-            type="button"
-            className={`omc-btn${!draftMode ? ' omc-gs-mode-active' : ''}`}
-            disabled={versions.length === 0 && !versionsLoading}
-            onClick={() => {
-              setViewMode('version');
-              setSelectedId(null);
-              setAnnotateDraft(null);
-            }}
-          >
-            历史版本
-          </button>
+
+      <header className="omc-case-library-header omc-gs-case-lib-bind">
+        <div className="omc-case-library-connector">
+          <div className="omc-connector-row">
+            <label className="omc-field">
+              <span>用例库地址</span>
+              <input
+                type="url"
+                value={libraryUrl}
+                onChange={(e) => onLibraryUrlChange(e.target.value)}
+                placeholder="http://127.0.0.1:4103"
+                disabled={libraryBusyFlag || libraryConnected}
+              />
+            </label>
+            <div className="omc-actions">
+              <button
+                type="button"
+                className="omc-btn primary"
+                disabled={
+                  libraryBusyFlag ||
+                  libraryConnected ||
+                  !libraryUrl.trim()
+                }
+                onClick={() => void onConnectCaseLibrary()}
+              >
+                连接
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={libraryBusyFlag || !libraryConnected}
+                onClick={() => void onDisconnectCaseLibrary()}
+              >
+                断开
+              </button>
+              <button
+                type="button"
+                className="omc-btn"
+                disabled={libraryBusyFlag || !libraryConnected}
+                onClick={() => void onRefreshCaseLibrary()}
+              >
+                刷新列表
+              </button>
+              <button
+                type="button"
+                className={`omc-btn${samplingBound ? ' omc-gs-mode-active' : ' primary'}`}
+                disabled={bindBusy || !goalSpaceConnected}
+                title="用例采样生长前必须绑定目标 Space：新建（默认）或选择历史"
+                onClick={() => {
+                  setBindMode(
+                    (goalSpaceSpaces?.length ?? 0) > 0 && spaceId
+                      ? bindMode
+                      : 'new',
+                  );
+                  if (!bindExistingId && spaceId) setBindExistingId(spaceId);
+                  if (!bindNewName) setBindNewName('用例采样 Space');
+                  setBindPanelOpen((v) => !v);
+                }}
+              >
+                {samplingBound ? '已绑定 Space' : '绑定目标 Space'}
+              </button>
+              <button
+                type="button"
+                className="omc-btn omc-library-run-btn"
+                disabled={!canGrowFromCases}
+                title={
+                  samplingBound
+                    ? '从用例库 API 取步骤文案，弱监督生长 Goal Space（propose⇄verify）；不会执行用例判题'
+                    : '请先绑定目标 Space'
+                }
+                onClick={() => void onGrowSpaceFromCases()}
+              >
+                {grow.busy ? '生长中…' : '基于用例采样'}
+              </button>
+              {grow.busy ? (
+                <>
+                  <button
+                    type="button"
+                    className="omc-btn"
+                    disabled={!grow.paused}
+                    title="继续生长"
+                    onClick={onResumeGrow}
+                  >
+                    继续
+                  </button>
+                  <button
+                    type="button"
+                    className="omc-btn"
+                    disabled={grow.paused}
+                    title="暂停生长（保留 run，可继续）"
+                    onClick={onPauseGrow}
+                  >
+                    暂停
+                  </button>
+                  <button
+                    type="button"
+                    className="omc-btn"
+                    title="停止生长并取消 run"
+                    onClick={onStopGrow}
+                  >
+                    停止
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+          {bindPanelOpen ? (
+            <div className="omc-gs-bind-target-panel">
+              <div className="omc-gs-bind-target-modes" role="radiogroup">
+                <label className="omc-gs-bind-target-mode">
+                  <input
+                    type="radio"
+                    name="gs-bind-mode"
+                    checked={bindMode === 'new'}
+                    onChange={() => setBindMode('new')}
+                    disabled={bindBusy}
+                  />
+                  新建 Space（默认）
+                </label>
+                <label className="omc-gs-bind-target-mode">
+                  <input
+                    type="radio"
+                    name="gs-bind-mode"
+                    checked={bindMode === 'existing'}
+                    onChange={() => setBindMode('existing')}
+                    disabled={bindBusy || (goalSpaceSpaces?.length ?? 0) === 0}
+                  />
+                  历史 Space
+                </label>
+              </div>
+              {bindMode === 'new' ? (
+                <label className="omc-field omc-gs-bind-target-field">
+                  <span>名称</span>
+                  <input
+                    type="text"
+                    value={bindNewName}
+                    onChange={(e) => setBindNewName(e.target.value)}
+                    placeholder="用例采样 Space"
+                    disabled={bindBusy}
+                  />
+                </label>
+              ) : (
+                <label className="omc-field omc-gs-bind-target-field">
+                  <span>选择 Space</span>
+                  <select
+                    value={bindExistingId || spaceId}
+                    onChange={(e) => setBindExistingId(e.target.value)}
+                    disabled={bindBusy}
+                  >
+                    {(goalSpaceSpaces ?? []).map((s) => (
+                      <option key={s.spaceId} value={s.spaceId}>
+                        {s.displayName || s.spaceId}
+                        {s.latestVersion ? ` · ${s.latestVersion}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="omc-actions">
+                <button
+                  type="button"
+                  className="omc-btn primary"
+                  disabled={bindBusy}
+                  onClick={() => void onConfirmBindTargetSpace()}
+                >
+                  {bindBusy ? '绑定中…' : '确认绑定'}
+                </button>
+                <button
+                  type="button"
+                  className="omc-btn"
+                  disabled={bindBusy}
+                  onClick={() => setBindPanelOpen(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
+      </header>
+
+      <section className="omc-gs-sample-split">
+        <div className="omc-gs-sample-main">
+          {libraryConnected ? (
+            <p className="omc-muted omc-gs-sample-status">
+              用例库已连接
+              {typeof libraryCaseCount === 'number'
+                ? ` · ${libraryCaseCount} 条用例`
+                : ''}
+              {samplingBound
+                ? ` · 采样目标 ${samplingBoundSpaceId}`
+                : ' · 尚未绑定目标 Space'}
+              。「基于用例采样」= 生长 Space / soft 绑定，不是运行用例。
+              {grow.coverage ? ` · ${grow.coverage}` : ''}
+            </p>
+          ) : (
+            <p className="omc-muted omc-gs-sample-status">
+              连接用例库并绑定目标 Space 后，可「基于用例采样」生长草稿图。
+            </p>
+          )}
+
+          <div className="omc-gs-toolbar">
+            <label className="omc-gs-field inline">
+              采样 space
+              <select
+                value={spaceId}
+                disabled={
+                  !goalSpaceConnected ||
+                  (Boolean(sessionId) && sessionOpen) ||
+                  (goalSpaceSpaces?.length ?? 0) === 0
+                }
+                onChange={(e) => onActiveGoalSpaceIdChange(e.target.value)}
+              >
+                {(goalSpaceSpaces?.length ?? 0) === 0 ? (
+                  <option value="">无可用 space</option>
+                ) : (
+                  (goalSpaceSpaces ?? []).map((s) => (
+                    <option key={s.spaceId} value={s.spaceId}>
+                      {s.displayName || s.spaceId}
+                      {s.latestVersion ? ` · ${s.latestVersion}` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+            <span className="omc-muted omc-gs-bind-url" title={goalSpaceUrl}>
+              {goalSpaceUrl.replace(/^https?:\/\//, '')}
+            </span>
+            <div className="omc-gs-mode-toggle" role="group" aria-label="视图模式">
+              <button
+                type="button"
+                className={`omc-btn${draftMode ? ' omc-gs-mode-active' : ''}`}
+                onClick={() => {
+                  setViewMode('draft');
+                  setSelectedId(null);
+                  setAnnotateDraft(null);
+                }}
+              >
+                采样草稿
+              </button>
+              <button
+                type="button"
+                className={`omc-btn${!draftMode ? ' omc-gs-mode-active' : ''}`}
+                disabled={versions.length === 0 && !versionsLoading}
+                onClick={() => {
+                  setViewMode('version');
+                  setSelectedId(null);
+                  setAnnotateDraft(null);
+                }}
+              >
+                历史版本
+              </button>
+            </div>
         {!draftMode && (
           <label className="omc-gs-field inline">
             版本
@@ -1342,7 +1766,48 @@ export function GoalSpacePanel({
             </button>
           </div>
         )}
-      </div>
+          </div>
+        </div>
+
+        <aside className="omc-library-case-preview omc-gs-sample-case-preview">
+          {grow.busy && previewCaseId ? (
+            <p className="omc-muted omc-gs-sample-case-running">
+              正在生长 · case <code>{previewCaseId}</code>
+            </p>
+          ) : null}
+          {!previewCaseId ? (
+            <p className="omc-muted">
+              {grow.busy
+                ? '等待用例…'
+                : '点击「基于用例采样」后，此处显示正在处理的用例 JSON'}
+            </p>
+          ) : previewLoading ? (
+            <p className="omc-muted">加载中…</p>
+          ) : previewDetail && previewDetail.caseId === previewCaseId ? (
+            <>
+              <h5 className="omc-library-case-preview-title">
+                {previewDetail.title}
+              </h5>
+              <pre className="omc-json omc-library-case-json">
+                {JSON.stringify(
+                  previewDetail.sourceFields ?? {
+                    用例标题: previewDetail.title,
+                    前提条件: previewDetail.preconditions ?? '',
+                    操作步骤: previewDetail.stepsText,
+                    预期结果: previewDetail.expectedText,
+                    用例等级: previewDetail.priority ?? '',
+                    目录: previewDetail.path ?? [],
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </>
+          ) : (
+            <p className="omc-muted">加载中…</p>
+          )}
+        </aside>
+      </section>
 
       {goalSpaceConnected && spaceId ? (
         <section
@@ -1616,20 +2081,20 @@ export function GoalSpacePanel({
           }
           addingChild={addingChild}
         />
-        <div className="omc-gs-graph-col">
-          <KeyframeGraphView
-            nodes={nodes}
-            edges={edges}
-            focusKeyframeId={focusKeyframeId}
-            focusGeneration={focusGeneration}
-            onNodeClick={openAnnotate}
-            onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}
-            onPaneClick={() => {
-              setSelectedId(null);
-              setAnnotateDraft(null);
-            }}
-          />
-        </div>
+        <SpaceGraphPreview
+          growViewModel={grow.viewModel}
+          sessionLogic={sessionLogic}
+          keyframeGraph={keyframeGraph}
+          highlight={highlight}
+          resolveScreenshotUrl={resolveScreenshotUrl}
+          centerFocusId={graphCenterFocusId}
+          onNodeClick={openAnnotate}
+          onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}
+          onPaneClick={() => {
+            setSelectedId(null);
+            setAnnotateDraft(null);
+          }}
+        />
       </div>
     </div>
   );
