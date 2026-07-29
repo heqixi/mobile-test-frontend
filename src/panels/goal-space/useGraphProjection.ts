@@ -7,7 +7,15 @@ import {
   type Node,
 } from '@xyflow/react';
 
-export type NodeRole = 'default' | 'live' | 'cursor' | 'selected' | 'neighbor';
+export type NodeRole =
+  | 'default'
+  | 'live'
+  | 'cursor'
+  | 'selected'
+  | 'neighbor'
+  | 'verify'
+  /** Space Builder：未 verify 的提案节点 */
+  | 'pending';
 
 export type GraphKeyframeNodeData = {
   keyframeId: string;
@@ -21,22 +29,31 @@ export type GraphKeyframeNodeData = {
   /** 手动图钉锚定 */
   pinned?: boolean;
   onTogglePin?: (keyframeId: string) => void;
+  /** logic state 节点（无截图） */
+  logicOnly?: boolean;
 };
 
 export type GraphTransitionEdgeData = {
   transitionId: string;
   action: string;
   emphasized: boolean;
+  pending?: boolean;
 };
 
 const NODE_W = 120;
 const NODE_H = 280;
+const LOGIC_NODE_H = 110;
+
+let lastProjectionLogSig = '';
 
 function layoutWithDagre(
   nodes: Node<GraphKeyframeNodeData>[],
   edges: Edge<GraphTransitionEdgeData>[],
 ): Node<GraphKeyframeNodeData>[] {
   if (nodes.length === 0) return nodes;
+
+  const heightFor = (n: Node<GraphKeyframeNodeData>) =>
+    n.data?.logicOnly ? LOGIC_NODE_H : NODE_H;
 
   if (edges.length === 0) {
     const gapX = NODE_W + 64;
@@ -52,26 +69,30 @@ function layoutWithDagre(
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: 'LR',
-    nodesep: 72,
-    ranksep: 100,
-    marginx: 32,
-    marginy: 32,
+    nodesep: 56,
+    ranksep: 80,
+    marginx: 24,
+    marginy: 24,
   });
   for (const n of nodes) {
-    g.setNode(n.id, { width: NODE_W, height: NODE_H });
+    g.setNode(n.id, { width: NODE_W, height: heightFor(n) });
   }
+  const nodeIds = new Set(nodes.map((n) => n.id));
   for (const e of edges) {
-    g.setEdge(e.source, e.target);
+    if (nodeIds.has(e.source) && nodeIds.has(e.target)) {
+      g.setEdge(e.source, e.target);
+    }
   }
   dagre.layout(g);
 
   return nodes.map((n) => {
     const pos = g.node(n.id);
+    const h = heightFor(n);
     return {
       ...n,
       position: {
         x: (pos?.x ?? 0) - NODE_W / 2,
-        y: (pos?.y ?? 0) - NODE_H / 2,
+        y: (pos?.y ?? 0) - h / 2,
       },
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
@@ -86,6 +107,8 @@ export type GraphHighlight = {
   liveScore?: number | null;
   pinnedId?: string | null;
   onTogglePin?: (keyframeId: string) => void;
+  /** Space Builder 编译路径：高亮 keyframe（由 stateId 映射） */
+  verifyKeyframeIds?: string[] | null;
 };
 
 /** 会话草稿或已发布版本图的最小投影输入 */
@@ -107,6 +130,21 @@ export type GraphProjectionSource = {
     toKeyframeId: string;
     action: string;
   }>;
+  /** Space Builder 逻辑图：有 states 时优先渲染（采样生长） */
+  logicStates?: Array<{
+    id: string;
+    groupId: string;
+    label: string;
+    discriminators?: string[];
+  }>;
+  logicEdges?: Array<{
+    id: string;
+    fromStateId: string;
+    toStateId: string;
+    action: string;
+  }>;
+  pendingStateIds?: string[];
+  pendingEdgeIds?: string[];
   cursorKeyframeId?: string;
 } | null;
 
@@ -127,6 +165,93 @@ export function useGraphProjection(
       };
     }
 
+    const pendingStates = new Set(source.pendingStateIds ?? []);
+    const pendingEdges = new Set(source.pendingEdgeIds ?? []);
+    const useLogic = (source.logicStates?.length ?? 0) > 0;
+
+    if (useLogic && source.logicStates) {
+      const rawNodes: Node<GraphKeyframeNodeData>[] = source.logicStates.map(
+        (s) => {
+          const roles: NodeRole[] = [];
+          if (pendingStates.has(s.id)) roles.push('pending');
+          if (highlight.selectedId === s.id) roles.push('selected');
+          if (roles.length === 0) roles.push('default');
+          return {
+            id: s.id,
+            type: 'keyframe',
+            position: { x: 0, y: 0 },
+            data: {
+              keyframeId: s.id,
+              screenName: s.label || s.id,
+              caption: (s.discriminators ?? []).slice(0, 4).join(' · '),
+              screenshotUrl: null,
+              roles,
+              groupId: s.groupId,
+              stateId: s.id,
+              logicOnly: true,
+            },
+          };
+        },
+      );
+      const edges: Edge<GraphTransitionEdgeData>[] = (
+        source.logicEdges ?? []
+      ).map((e) => {
+        const pending = pendingEdges.has(e.id);
+        return {
+          id: e.id,
+          source: e.fromStateId,
+          target: e.toStateId,
+          label: e.action,
+          type: 'smoothstep',
+          animated: pending,
+          interactionWidth: 24,
+          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+          data: {
+            transitionId: e.id,
+            action: e.action,
+            emphasized: pending,
+            pending,
+          },
+          style: {
+            stroke: pending ? '#b45309' : '#64748b',
+            strokeWidth: pending ? 2.5 : 1.5,
+            strokeDasharray: pending ? '6 4' : undefined,
+          },
+          labelStyle: { fontSize: 11, fill: '#475569' },
+          labelBgStyle: { fill: '#f8fafc', fillOpacity: 0.9 },
+          labelBgPadding: [4, 6] as [number, number],
+        };
+      });
+      const laidOut = layoutWithDagre(rawNodes, edges);
+      const focusKeyframeId =
+        highlight.selectedId ??
+        source.pendingStateIds?.[0] ??
+        source.logicStates[0]?.id ??
+        null;
+      const logSig = `${laidOut.map((n) => n.id).join('|')}#${edges.length}#${focusKeyframeId ?? ''}`;
+      if (logSig !== lastProjectionLogSig) {
+        lastProjectionLogSig = logSig;
+        console.log('[SB:graph] projection-nodes', {
+          branch: 'logic',
+          nodeCount: laidOut.length,
+          edgeCount: edges.length,
+          nodeIds: laidOut.map((n) => n.id),
+          positions: laidOut.map((n) => ({
+            id: n.id,
+            x: Math.round(n.position.x),
+            y: Math.round(n.position.y),
+          })),
+          focusKeyframeId,
+          pendingStateIds: source.pendingStateIds,
+        });
+      }
+      return {
+        nodes: laidOut,
+        edges,
+        focusKeyframeId,
+      };
+    }
+
     const neighborIds = new Set<string>();
     const emphasizeSeed = highlight.selectedId ?? highlight.liveId;
     if (emphasizeSeed) {
@@ -140,12 +265,14 @@ export function useGraphProjection(
       }
     }
 
+    const verifySet = new Set(highlight.verifyKeyframeIds ?? []);
     const rawNodes: Node<GraphKeyframeNodeData>[] = source.keyframes.map(
       (kf) => {
         const roles: NodeRole[] = [];
         if (highlight.liveId === kf.keyframeId) roles.push('live');
         if (highlight.cursorId === kf.keyframeId) roles.push('cursor');
         if (highlight.selectedId === kf.keyframeId) roles.push('selected');
+        if (verifySet.has(kf.keyframeId)) roles.push('verify');
         if (
           neighborIds.has(kf.keyframeId) &&
           !roles.includes('live') &&

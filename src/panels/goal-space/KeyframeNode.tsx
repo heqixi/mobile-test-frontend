@@ -5,6 +5,8 @@ import type { GraphKeyframeNodeData } from './useGraphProjection';
 function roleClass(roles: GraphKeyframeNodeData['roles']): string {
   if (roles.includes('live')) return 'live';
   if (roles.includes('selected')) return 'selected';
+  if (roles.includes('pending')) return 'pending';
+  if (roles.includes('verify')) return 'verify';
   if (roles.includes('cursor')) return 'cursor';
   if (roles.includes('neighbor')) return 'neighbor';
   return 'default';
@@ -51,13 +53,18 @@ function KeyframeNodeInner(props: NodeProps) {
             }}
           />
         ) : (
-          <div className="omc-gs-node-empty">无截图</div>
+          <div className="omc-gs-node-empty">
+            {data.logicOnly ? 'State' : '无截图'}
+          </div>
         )}
       </div>
       <div className="omc-gs-node-meta">
         <div className="omc-gs-node-title" title={data.screenName}>
           {data.screenName || '未命名'}
         </div>
+        {data.roles.includes('pending') && (
+          <span className="omc-gs-node-badge pending">待验证</span>
+        )}
         {pinned && <span className="omc-gs-node-badge pin">图钉</span>}
         {data.roles.includes('live') && !pinned && (
           <span className="omc-gs-node-badge">LIVE</span>
@@ -72,6 +79,11 @@ function KeyframeNodeInner(props: NodeProps) {
             {(data.matchScore * 100).toFixed(0)}%
           </span>
         )}
+        {data.logicOnly && data.caption ? (
+          <div className="omc-gs-node-caption" title={data.caption}>
+            {data.caption}
+          </div>
+        ) : null}
       </div>
       <Handle type="source" position={Position.Right} className="omc-gs-handle" />
     </div>
