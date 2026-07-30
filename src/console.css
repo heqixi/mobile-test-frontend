@@ -3150,8 +3150,9 @@ button.omc-library-session-badge-reset:disabled {
 }
 
 .omc-gs-node:has(.omc-gs-node-empty) .omc-gs-node-shot {
-  min-height: 48px;
-  max-height: 72px;
+  min-height: 96px;
+  max-height: none;
+  aspect-ratio: 9 / 16;
 }
 
 .omc-gs-node-badge.pending {
@@ -3169,6 +3170,7 @@ button.omc-library-session-badge-reset:disabled {
 
 .omc-gs-node-shot {
   /* 默认竖屏；有截图时由 inline aspect-ratio 贴合真实图片比例，去掉两侧黑边 */
+  position: relative;
   aspect-ratio: 9 / 16;
   height: auto;
   background: #0f172a;
@@ -3178,16 +3180,143 @@ button.omc-library-session-badge-reset:disabled {
   overflow: hidden;
 }
 
+.omc-gs-node-shot-hit {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
 .omc-gs-node-shot img {
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
+  pointer-events: none;
 }
 
 .omc-gs-node-empty {
   color: #94a3b8;
-  font-size: 11px;
+  font-size: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  text-align: center;
+}
+
+.omc-gs-node-empty-icon {
+  color: #64748b;
+  opacity: 0.85;
+}
+
+.omc-gs-node-shot-actions {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.omc-gs-node-shot-btn {
+  pointer-events: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.omc-gs-node-shot-btn:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.omc-gs-node-shot-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.omc-gs-node-file {
+  display: none;
+}
+
+.omc-gs-node-shot-busy {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  z-index: 3;
+}
+
+.omc-gs-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(2, 6, 23, 0.82);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  cursor: zoom-out;
+}
+
+.omc-gs-lightbox-img {
+  max-width: min(92vw, 480px);
+  max-height: min(82vh, 860px);
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  cursor: default;
+  background: #0f172a;
+}
+
+.omc-gs-lightbox-caption {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+
+.omc-gs-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.omc-gs-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .omc-gs-node-meta {

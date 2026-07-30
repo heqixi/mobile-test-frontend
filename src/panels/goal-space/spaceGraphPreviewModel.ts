@@ -14,6 +14,7 @@ export type SpaceLogicGraphSlice = {
     groupId: string;
     label: string;
     discriminators?: string[];
+    keyframeId?: string;
   }>;
   edges: Array<{
     id: string;

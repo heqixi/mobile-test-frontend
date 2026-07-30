@@ -29,8 +29,12 @@ export type GraphKeyframeNodeData = {
   /** 手动图钉锚定 */
   pinned?: boolean;
   onTogglePin?: (keyframeId: string) => void;
-  /** logic state 节点（无截图） */
+  /** logic state 节点 */
   logicOnly?: boolean;
+  /** 实时截屏设为当前 State 的 Keyframe */
+  onCaptureKeyframe?: (stateId: string) => void | Promise<void>;
+  /** 上传本地图片设为 Keyframe */
+  onUploadKeyframe?: (stateId: string, file: File) => void | Promise<void>;
 };
 
 export type GraphTransitionEdgeData = {
@@ -42,7 +46,8 @@ export type GraphTransitionEdgeData = {
 
 const NODE_W = 120;
 const NODE_H = 280;
-const LOGIC_NODE_H = 110;
+/** 逻辑 State 也展示 keyframe 预览区，与关键帧节点同高 */
+const LOGIC_NODE_H = 280;
 
 let lastProjectionLogSig = '';
 
@@ -109,6 +114,9 @@ export type GraphHighlight = {
   onTogglePin?: (keyframeId: string) => void;
   /** Space Builder 编译路径：高亮 keyframe（由 stateId 映射） */
   verifyKeyframeIds?: string[] | null;
+  /** 逻辑 State：实时截屏 / 上传 Keyframe */
+  onCaptureKeyframe?: (stateId: string) => void | Promise<void>;
+  onUploadKeyframe?: (stateId: string, file: File) => void | Promise<void>;
 };
 
 /** 会话草稿或已发布版本图的最小投影输入 */
@@ -136,6 +144,7 @@ export type GraphProjectionSource = {
     groupId: string;
     label: string;
     discriminators?: string[];
+    keyframeId?: string;
   }>;
   logicEdges?: Array<{
     id: string;
@@ -170,25 +179,45 @@ export function useGraphProjection(
     const useLogic = (source.logicStates?.length ?? 0) > 0;
 
     if (useLogic && source.logicStates) {
+      const kfByStateId = new Map<string, (typeof source.keyframes)[number]>();
+      for (const kf of source.keyframes) {
+        if (kf.stateId) kfByStateId.set(kf.stateId, kf);
+      }
       const rawNodes: Node<GraphKeyframeNodeData>[] = source.logicStates.map(
         (s) => {
           const roles: NodeRole[] = [];
           if (pendingStates.has(s.id)) roles.push('pending');
           if (highlight.selectedId === s.id) roles.push('selected');
           if (roles.length === 0) roles.push('default');
+          const linked =
+            (s.keyframeId
+              ? source.keyframes.find((k) => k.keyframeId === s.keyframeId)
+              : undefined) ?? kfByStateId.get(s.id);
+          const linkedId = linked?.keyframeId ?? s.keyframeId;
+          const screenshotUrl =
+            linkedId && linked?.screenshot?.uri
+              ? resolveScreenshotUrl(
+                  linkedId,
+                  linked.updatedAt ?? linked.createdAt,
+                )
+              : linkedId
+                ? resolveScreenshotUrl(linkedId)
+                : null;
           return {
             id: s.id,
             type: 'keyframe',
             position: { x: 0, y: 0 },
             data: {
-              keyframeId: s.id,
+              keyframeId: linkedId ?? s.id,
               screenName: s.label || s.id,
               caption: (s.discriminators ?? []).slice(0, 4).join(' · '),
-              screenshotUrl: null,
+              screenshotUrl,
               roles,
               groupId: s.groupId,
               stateId: s.id,
               logicOnly: true,
+              onCaptureKeyframe: highlight.onCaptureKeyframe,
+              onUploadKeyframe: highlight.onUploadKeyframe,
             },
           };
         },

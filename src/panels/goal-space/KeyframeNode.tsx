@@ -1,4 +1,5 @@
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import type { GraphKeyframeNodeData } from './useGraphProjection';
 
@@ -17,17 +18,41 @@ function KeyframeNodeInner(props: NodeProps) {
   const role = roleClass(data.roles);
   /** 截图宽高比；加载后贴合真实比例，避免 contain 黑边 */
   const [shotAspect, setShotAspect] = useState<number | null>(null);
+  const [lightbox, setLightbox] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const pinned = Boolean(data.pinned);
+  const canEdit = Boolean(data.onCaptureKeyframe || data.onUploadKeyframe);
+  const stateKey = data.stateId ?? data.keyframeId;
+
+  const runBusy = async (fn: () => void | Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="omc-gs-node" data-role={role} data-pinned={pinned || undefined}>
+    <div
+      className="omc-gs-node"
+      data-role={role}
+      data-pinned={pinned || undefined}
+      data-logic={data.logicOnly || undefined}
+    >
       <Handle type="target" position={Position.Left} className="omc-gs-handle" />
       {data.onTogglePin && (
         <button
           type="button"
           className="omc-gs-node-pin"
           data-active={pinned || undefined}
-          title={pinned ? '取消图钉锚定（恢复自动定屏）' : '图钉锚定：固定 cursor，停止自动识别'}
+          title={
+            pinned
+              ? '取消图钉锚定（恢复自动定屏）'
+              : '图钉锚定：固定 cursor，停止自动识别'
+          }
           onClick={(e) => {
             e.stopPropagation();
             e.preventDefault();
@@ -40,23 +65,117 @@ function KeyframeNodeInner(props: NodeProps) {
       )}
       <div
         className="omc-gs-node-shot"
-        style={shotAspect != null ? { aspectRatio: String(shotAspect) } : undefined}
+        style={
+          shotAspect != null && data.screenshotUrl
+            ? { aspectRatio: String(shotAspect) }
+            : undefined
+        }
       >
         {data.screenshotUrl ? (
-          <img
-            src={data.screenshotUrl}
-            alt={data.screenName}
-            draggable={false}
-            onLoad={(e) => {
-              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
-              if (w > 0 && h > 0) setShotAspect(w / h);
+          <button
+            type="button"
+            className="omc-gs-node-shot-hit"
+            title="点击放大预览"
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              setLightbox(true);
             }}
-          />
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <img
+              src={data.screenshotUrl}
+              alt={data.screenName}
+              draggable={false}
+              onLoad={(e) => {
+                const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                if (w > 0 && h > 0) setShotAspect(w / h);
+              }}
+            />
+          </button>
         ) : (
-          <div className="omc-gs-node-empty">
-            {data.logicOnly ? 'State' : '无截图'}
+          <div className="omc-gs-node-empty" aria-hidden>
+            <svg
+              className="omc-gs-node-empty-icon"
+              viewBox="0 0 48 64"
+              width="28"
+              height="36"
+            >
+              <rect
+                x="6"
+                y="2"
+                width="36"
+                height="60"
+                rx="6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              />
+              <rect x="12" y="10" width="24" height="36" rx="2" fill="currentColor" opacity="0.2" />
+              <circle cx="24" cy="54" r="2.5" fill="currentColor" opacity="0.45" />
+            </svg>
+            <span>{data.logicOnly ? '暂无 Keyframe' : '无截图'}</span>
           </div>
         )}
+        {canEdit && (
+          <div className="omc-gs-node-shot-actions">
+            <button
+              type="button"
+              className="omc-gs-node-shot-btn"
+              title="实时截屏并设为 Keyframe"
+              disabled={busy || !data.onCaptureKeyframe}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                void runBusy(async () => {
+                  await data.onCaptureKeyframe?.(stateKey);
+                });
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
+                <path
+                  fill="currentColor"
+                  d="M9 3L7.17 5H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V7a2 2 0 00-2-2h-3.17L15 3H9zm3 15a5 5 0 110-10 5 5 0 010 10zm0-2.2a2.8 2.8 0 100-5.6 2.8 2.8 0 000 5.6z"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="omc-gs-node-shot-btn"
+              title="上传图片作为 Keyframe"
+              disabled={busy || !data.onUploadKeyframe}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                fileRef.current?.click();
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
+                <path
+                  fill="currentColor"
+                  d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM8 13l2.5 3.01L13 13l4 5H7l1-5zm1-4a1.5 1.5 0 110 3 1.5 1.5 0 010-3z"
+                />
+              </svg>
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="omc-gs-node-file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file || !data.onUploadKeyframe) return;
+                void runBusy(async () => {
+                  await data.onUploadKeyframe?.(stateKey, file);
+                });
+              }}
+            />
+          </div>
+        )}
+        {busy && <div className="omc-gs-node-shot-busy">…</div>}
       </div>
       <div className="omc-gs-node-meta">
         <div className="omc-gs-node-title" title={data.screenName}>
@@ -86,6 +205,36 @@ function KeyframeNodeInner(props: NodeProps) {
         ) : null}
       </div>
       <Handle type="source" position={Position.Right} className="omc-gs-handle" />
+      {lightbox &&
+        data.screenshotUrl &&
+        createPortal(
+          <div
+            className="omc-gs-lightbox"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setLightbox(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setLightbox(false);
+            }}
+          >
+            <button
+              type="button"
+              className="omc-gs-lightbox-close"
+              aria-label="关闭预览"
+              onClick={() => setLightbox(false)}
+            >
+              ×
+            </button>
+            <img
+              src={data.screenshotUrl}
+              alt={data.screenName}
+              className="omc-gs-lightbox-img"
+              onClick={(e) => e.stopPropagation()}
+            />
+            <p className="omc-gs-lightbox-caption">{data.screenName}</p>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

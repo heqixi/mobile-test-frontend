@@ -513,6 +513,105 @@ export function GoalSpacePanel({
     [client, draftMode, sessionId, selectedVersion, spaceId],
   );
 
+  const fileToDataUrl = useCallback(async (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+      reader.readAsDataURL(file);
+    });
+  }, []);
+
+  /** State 节点：截屏或上传 → 绑定/替换 Keyframe */
+  const attachStateKeyframe = useCallback(
+    async (
+      stateId: string,
+      mode: 'capture' | 'upload',
+      file?: File,
+    ) => {
+      if (!sessionId || !sessionOpen) {
+        setStatus('请先开启采样会话后再设置 Keyframe');
+        return;
+      }
+      const logicState =
+        grow.viewModel?.states.find((s) => s.id === stateId) ??
+        session?.states?.find((s) => s.id === stateId);
+      const existingKfId =
+        logicState && 'keyframeId' in logicState
+          ? (logicState as { keyframeId?: string }).keyframeId
+          : undefined;
+      const linked =
+        existingKfId ??
+        session?.keyframes.find((k) => k.stateId === stateId)?.keyframeId;
+
+      let screenshotBase64: string | undefined;
+      if (mode === 'capture') {
+        const shot = await executorClient.getDeviceScreenshot();
+        screenshotBase64 = shot?.dataUrl;
+        if (!screenshotBase64) {
+          setStatus('未能获取设备截屏');
+          return;
+        }
+      } else {
+        if (!file) {
+          setStatus('未选择图片');
+          return;
+        }
+        screenshotBase64 = await fileToDataUrl(file);
+      }
+
+      try {
+        let keyframeId = linked;
+        if (linked) {
+          await client.updateKeyframe(sessionId, linked, {
+            screenshotBase64,
+            stateId,
+            screenName: logicState?.label || stateId,
+            groupId: logicState?.groupId,
+          });
+        } else {
+          const created = await client.markKeyframe(sessionId, {
+            screenName: logicState?.label || stateId,
+            screenshotBase64,
+            groupId: logicState?.groupId,
+            stateId,
+          });
+          keyframeId = created.keyframeId;
+        }
+
+        if (grow.runId && keyframeId) {
+          await grow.patchDraft((prev) => ({
+            ...prev,
+            states: prev.states.map((s) =>
+              s.id === stateId ? { ...s, keyframeId } : s,
+            ),
+          }));
+        }
+
+        await refreshSession(sessionId, { syncFromFromCursor: false });
+        setStatus(
+          mode === 'capture'
+            ? `已截屏并绑定 Keyframe → ${logicState?.label || stateId}`
+            : `已上传并绑定 Keyframe → ${logicState?.label || stateId}`,
+        );
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [
+      sessionId,
+      sessionOpen,
+      session?.states,
+      session?.keyframes,
+      grow.viewModel?.states,
+      grow.runId,
+      grow.patchDraft,
+      client,
+      fileToDataUrl,
+      refreshSession,
+    ],
+  );
+
   const highlight = useMemo(
     () => ({
       liveId: draftMode && !pinnedKeyframeId ? live.liveKeyframeId : null,
@@ -542,6 +641,13 @@ export function GoalSpacePanel({
               })();
             }
           : undefined,
+      onCaptureKeyframe: sessionOpen
+        ? (stateId: string) => void attachStateKeyframe(stateId, 'capture')
+        : undefined,
+      onUploadKeyframe: sessionOpen
+        ? (stateId: string, file: File) =>
+            void attachStateKeyframe(stateId, 'upload', file)
+        : undefined,
     }),
     [
       draftMode,
@@ -553,6 +659,7 @@ export function GoalSpacePanel({
       sessionOpen,
       sessionId,
       client,
+      attachStateKeyframe,
     ],
   );
 
