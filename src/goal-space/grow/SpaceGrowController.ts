@@ -33,6 +33,12 @@ export type SpaceGrowCallbacks = {
   onChat?: (msg: SpaceGrowChatMessage) => void;
   onCaseChange?: (caseId: string) => void;
   onStatus?: (text: string) => void;
+  /** 协议回传：业务侧自行落盘（含 spaceId）；goal-space 不权威持久化 */
+  onFeatureBindingsExport?: (
+    exportBundle: NonNullable<
+      GoalSpaceBuilderRunDetailDto['featureBindingsExport']
+    >,
+  ) => void;
   isPaused: () => boolean;
   signal: AbortSignal;
 };
@@ -87,6 +93,18 @@ export function envelopesToChat(
         eventType: 'space_builder.case_advance',
         text: `结案 ${text}`,
       });
+    } else if (kind === 'feature_bindings') {
+      out.push({
+        role: 'system',
+        eventType: 'space_builder.feature_bindings',
+        text: `featureBindings 已产出（业务落盘）：${text}`,
+      });
+    } else if (kind === 'compile_done') {
+      out.push({
+        role: 'system',
+        eventType: 'space_builder.compile',
+        text: `soft compile：${text}`,
+      });
     } else if (kind === 'feedback') {
       out.push({
         role: 'system',
@@ -121,8 +139,21 @@ export async function runSpaceGrow(
     maxDeviceRounds = 400,
     callbacks,
   } = input;
-  const { signal, isPaused, onSnapshot, onChat, onCaseChange, onStatus } =
+  const { signal, isPaused, onSnapshot, onChat, onCaseChange, onStatus, onFeatureBindingsExport } =
     callbacks;
+
+  let lastExportSig = '';
+  const pushSnapshot = (run: GoalSpaceBuilderRunDetailDto) => {
+    onSnapshot(run);
+    const exp = run.featureBindingsExport;
+    if (!exp?.featureBindings?.length) return;
+    const sig = `${exp.featureBindings.length}:${exp.featureBindings
+      .map((b) => `${b.caseId}|${b.feature}|${b.ref.type}`)
+      .join(';')}`;
+    if (sig === lastExportSig) return;
+    lastExportSig = sig;
+    onFeatureBindingsExport?.(exp);
+  };
 
   const throwIfAborted = async (runId?: string) => {
     if (!signal.aborted) return;
@@ -140,7 +171,7 @@ export async function runSpaceGrow(
     maxCases: libraryCases.length,
     liveScreen,
   });
-  onSnapshot(created);
+  pushSnapshot(created);
   onStatus?.(
     `从用例库拉取 ${libraryCases.length} 条，服务端编排生长…`,
   );
@@ -201,7 +232,7 @@ export async function runSpaceGrow(
           liveScreen: verified.liveScreen,
         },
       );
-      onSnapshot(reported);
+      pushSnapshot(reported);
       const { envelopes } = await client.readBuilderEnvelopes(
         spaceId,
         created.runId,
@@ -224,7 +255,7 @@ export async function runSpaceGrow(
     // 服务端仍在 propose（罕见竞态）或等待：拉投影 + envelopes
     await new Promise((r) => setTimeout(r, 200));
     finished = await client.getBuilderRun(spaceId, created.runId);
-    onSnapshot(finished);
+    pushSnapshot(finished);
     const { envelopes } = await client.readBuilderEnvelopes(
       spaceId,
       created.runId,

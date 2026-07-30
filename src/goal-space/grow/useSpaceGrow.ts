@@ -23,6 +23,7 @@ export type LogicDraftSlice = {
     groupId: string;
     label: string;
     discriminators?: string[];
+    keyframeId?: string;
   }>;
   edges: Array<{
     id: string;
@@ -43,6 +44,10 @@ export type UseSpaceGrowArgs = {
   onClearChat?: () => void;
   onCaseChange?: (caseId: string) => void;
   onSessionRefresh?: (sessionId: string) => Promise<void>;
+  /** 业务落盘 featureBindings（含 spaceId）；goal-space 不写盘 */
+  onFeatureBindingsExport?: (
+    exportBundle: import('../../types/console.js').CaseSpaceBindingsExportDto,
+  ) => void;
 };
 
 function draftFromViewModel(vm: SpaceGraphViewModel): LogicDraftSlice {
@@ -53,6 +58,7 @@ function draftFromViewModel(vm: SpaceGraphViewModel): LogicDraftSlice {
       groupId: s.groupId,
       label: s.label,
       discriminators: s.discriminators,
+      ...(s.keyframeId ? { keyframeId: s.keyframeId } : {}),
     })),
     edges: vm.edges.map((e) => ({
       id: e.id,
@@ -213,6 +219,32 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
             a.onCaseChange?.(caseId);
           },
           onStatus: setStatusLine,
+          onFeatureBindingsExport: (exp) => {
+            a.onFeatureBindingsExport?.(exp);
+            void caseClient
+              .putSpaceBindingsExport({
+                spaceId: exp.spaceId,
+                runId: exp.runId,
+                caseId: exp.caseId,
+                featureBindings: exp.featureBindings,
+                compiled: exp.compiled,
+                producedAt: exp.producedAt,
+              })
+              .then((r) => {
+                a.onChat?.({
+                  role: 'system',
+                  eventType: 'space_builder.feature_bindings',
+                  text: `featureBindings 已回传用例库 · space=${exp.spaceId} · cases=${r.caseIds.join(',') || String(r.saved)}`,
+                });
+              })
+              .catch((err) => {
+                a.onChat?.({
+                  role: 'system',
+                  eventType: 'space_builder.feature_bindings',
+                  text: `featureBindings 回传用例库失败（不阻断生长）：${err instanceof Error ? err.message : String(err)}`,
+                });
+              });
+          },
         },
       });
 
