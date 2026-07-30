@@ -208,6 +208,8 @@ export interface ConnectedCaseSummaryDto {
   path?: string[];
   priority?: string;
   hasCompiled: boolean;
+  hasSpaceBindings?: boolean;
+  boundSpaceId?: string;
 }
 
 export interface ConnectedCaseOutlineDto {
@@ -220,6 +222,8 @@ export interface ConnectedCaseOutlineDto {
   priority?: string;
   hasCompiled: boolean;
   instructionCount?: number;
+  hasSpaceBindings?: boolean;
+  boundSpaceId?: string;
 }
 
 export interface ConnectedCaseDetailDto {
@@ -231,6 +235,8 @@ export interface ConnectedCaseDetailDto {
   expectedText: string;
   priority?: string;
   hasCompiled: boolean;
+  hasSpaceBindings?: boolean;
+  boundSpaceId?: string;
   /** 业务源原始列名字段 */
   sourceFields?: Record<string, string>;
   compileInput: {
@@ -244,6 +250,33 @@ export interface ConnectedCompiledBundleDto {
   instructions: InstructionDto[];
   compiledAt?: string;
   sourceTag?: string;
+}
+
+/** Space 生长回传的 featureBindings（用例库 sidecar） */
+export interface CaseSpaceBindingsRecordDto {
+  caseId: string;
+  spaceId: string;
+  runId: string;
+  featureBindings: Array<{
+    caseId: string;
+    feature: string;
+    kind?: string;
+    ref:
+      | { type: 'state'; stateId: string }
+      | { type: 'edge'; edgeId: string };
+    evidence?: string;
+  }>;
+  producedAt: string;
+  compiled?: unknown;
+}
+
+export interface CaseSpaceBindingsExportDto {
+  spaceId: string;
+  runId: string;
+  caseId?: string;
+  featureBindings: CaseSpaceBindingsRecordDto['featureBindings'];
+  compiled?: unknown;
+  producedAt: string;
 }
 
 /** Midscene TestStatus */

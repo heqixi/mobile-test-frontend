@@ -58,6 +58,8 @@ export type SpaceStateDto = {
   label: string;
   aliases?: string[];
   discriminators?: string[];
+  summary?: string;
+  keyframeId?: string;
 };
 
 export type GoalSpaceSessionDto = {
@@ -637,6 +639,7 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
           groupId: string;
           label: string;
           discriminators?: string[];
+          keyframeId?: string;
         }>;
         edges: Array<{
           id: string;
@@ -750,6 +753,7 @@ export type GoalSpaceBuilderRunDto = {
       groupId: string;
       label: string;
       discriminators?: string[];
+      keyframeId?: string;
     }>;
     edges: Array<{
       id: string;
@@ -760,6 +764,23 @@ export type GoalSpaceBuilderRunDto = {
   };
   draftStats: { groups: number; states: number; edges: number };
   coverage?: { bound: number; total: number; ratio: number };
+  /** 协议回传：业务携带 spaceId 自行落盘 */
+  featureBindingsExport?: {
+    spaceId: string;
+    runId: string;
+    caseId?: string;
+    featureBindings: Array<{
+      caseId: string;
+      feature: string;
+      kind?: string;
+      ref:
+        | { type: 'state'; stateId: string }
+        | { type: 'edge'; edgeId: string };
+      evidence?: string;
+    }>;
+    compiled?: unknown;
+    producedAt: string;
+  };
   awaitingDevice?: boolean;
   pendingDevice?: {
     planId: string;

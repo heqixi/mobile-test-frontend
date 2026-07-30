@@ -15,6 +15,8 @@ import type {
   ConnectedCaseOutlineDto,
   ConnectedCaseSummaryDto,
   ConnectedCompiledBundleDto,
+  CaseSpaceBindingsExportDto,
+  CaseSpaceBindingsRecordDto,
   ConnectorStatusDto,
   InstructionResultDto,
   LibraryCaseRunResultInputDto,
@@ -439,5 +441,36 @@ export const caseClient = {
       'PATCH',
       `/api/library/run-sessions/${encodeURIComponent(sessionId)}`,
       body,
+    ),
+
+  /** Space featureBindings：直连用例库 :4103 */
+  getSpaceBindings: (caseId: string, libraryBase?: string) =>
+    libraryRequest<CaseSpaceBindingsRecordDto | { empty: true }>(
+      libraryBase ?? LIBRARY_BASE,
+      'GET',
+      `/api/library/cases/${encodeURIComponent(caseId)}/space-bindings`,
+    ),
+
+  putSpaceBindings: (
+    caseId: string,
+    record: CaseSpaceBindingsRecordDto,
+    libraryBase?: string,
+  ) =>
+    libraryRequest<CaseSpaceBindingsRecordDto>(
+      libraryBase ?? LIBRARY_BASE,
+      'PUT',
+      `/api/library/cases/${encodeURIComponent(caseId)}/space-bindings`,
+      record,
+    ),
+
+  putSpaceBindingsExport: (
+    exportBundle: CaseSpaceBindingsExportDto,
+    libraryBase?: string,
+  ) =>
+    libraryRequest<{ saved: number; caseIds: string[] }>(
+      libraryBase ?? LIBRARY_BASE,
+      'PUT',
+      '/api/library/space-bindings',
+      exportBundle,
     ),
 };
