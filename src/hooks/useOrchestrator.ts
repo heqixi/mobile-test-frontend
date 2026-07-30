@@ -915,6 +915,13 @@ export function useOrchestrator() {
       setLibraryDetail(detail);
       setLibraryCaseJson(detail);
       applyCompiledBundle(compiled);
+      const boundSpaceId = detail.boundSpaceId?.trim();
+      if (boundSpaceId) {
+        setSelectedGoalSpaceIds((prev) =>
+          prev.includes(boundSpaceId) ? prev : [...prev, boundSpaceId],
+        );
+        setActiveGoalSpaceId((active) => active ?? boundSpaceId);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1316,19 +1323,83 @@ export function useOrchestrator() {
       }));
 
       try {
-        const enriched = enrichInstructionForRun(
+        const enrichedBase = enrichInstructionForRun(
           entry.instruction,
           libraryInstructionsRef.current,
         );
-        const bind = goalSpaceBindRef.current;
+        // 用例库 featureBindings → Instruction.metadata，供 agent enrichPhaseContext / retrieve
+        let enriched = enrichedBase;
+        const selectedId = librarySelectedId;
+        if (selectedId) {
+          try {
+            const raw = await caseClient.getSpaceBindings(selectedId);
+            if (raw && !('empty' in raw && raw.empty)) {
+              const record = raw as import('../types/console.js').CaseSpaceBindingsRecordDto;
+              if (record.featureBindings?.length) {
+                enriched = {
+                  ...enrichedBase,
+                  metadata: {
+                    ...(enrichedBase.metadata ?? {}),
+                    boundSpaceId: record.spaceId,
+                    spaceBindingsRunId: record.runId,
+                    featureBindings: record.featureBindings,
+                  },
+                };
+              }
+            }
+          } catch (err) {
+            console.warn(
+              '[GoalSpace] load case featureBindings skipped:',
+              err instanceof Error ? err.message : err,
+            );
+          }
+        }
+        const baseBind = goalSpaceBindRef.current;
+        const caseBoundSpaceId = (
+          (typeof enriched.metadata?.boundSpaceId === 'string'
+            ? enriched.metadata.boundSpaceId
+            : undefined) ||
+          (libraryDetail?.caseId === selectedId
+            ? libraryDetail.boundSpaceId
+            : libraryList.find((c) => c.caseId === selectedId)?.boundSpaceId)
+        )?.trim();
+        const spaceIds = [
+          ...new Set([
+            ...(baseBind?.spaceIds ?? []),
+            ...(caseBoundSpaceId ? [caseBoundSpaceId] : []),
+          ]),
+        ];
+        const bind =
+          spaceIds.length > 0
+            ? {
+                baseUrl:
+                  baseBind?.baseUrl?.trim() ||
+                  goalSpaceUrl.trim() ||
+                  GOAL_SPACE_BASE,
+                spaceIds,
+              }
+            : baseBind;
         const sessionId = activeRunSessionIdRef.current;
         const useGate =
           gateOpts?.useTrailGate ?? Boolean(sessionId);
+        const fbCount = Array.isArray(enriched.metadata?.featureBindings)
+          ? enriched.metadata.featureBindings.length
+          : 0;
         console.log(
-          '[GoalSpace] 跑 Instruction：按需 retrieve（前端绑定）',
+          '[GoalSpace] 跑 Instruction：按需 retrieve + featureBindings',
           bind
-            ? { baseUrl: bind.baseUrl, spaceIds: bind.spaceIds, instructionId }
-            : { bound: false, instructionId },
+            ? {
+                baseUrl: bind.baseUrl,
+                spaceIds: bind.spaceIds,
+                instructionId,
+                caseBoundSpaceId: caseBoundSpaceId ?? null,
+                featureBindings: fbCount,
+              }
+            : {
+                bound: false,
+                instructionId,
+                featureBindings: fbCount,
+              },
         );
 
         let result: InstructionResultDto;
@@ -1435,7 +1506,12 @@ export function useOrchestrator() {
         throw err;
       }
     },
-    [/* trail via runtimeTrailRef */],
+    [
+      librarySelectedId,
+      libraryDetail,
+      libraryList,
+      goalSpaceUrl,
+    ],
   );
 
   const clearAgentChat = useCallback(() => {
