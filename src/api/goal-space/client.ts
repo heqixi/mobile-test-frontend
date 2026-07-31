@@ -608,6 +608,42 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         'GET',
         `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/envelopes?fromCursor=${encodeURIComponent(String(fromCursor))}`,
       ),
+    /**
+     * SSE：实时 envelope + snapshot。返回关闭函数。
+     */
+    subscribeBuilderEvents: (
+      spaceId: string,
+      runId: string,
+      handlers: {
+        onEnvelope?: (env: GoalSpaceBuilderEnvelopeDto) => void;
+        onSnapshot?: (snap: GoalSpaceBuilderSseSnapshot) => void;
+        onError?: (err: Event) => void;
+      },
+      fromCursor = 0,
+    ): (() => void) => {
+      const url = `${baseUrl.replace(/\/$/, '')}/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/events?fromCursor=${encodeURIComponent(String(fromCursor))}`;
+      const es = new EventSource(url);
+      es.addEventListener('envelope', ((ev: MessageEvent) => {
+        try {
+          handlers.onEnvelope?.(
+            JSON.parse(String(ev.data)) as GoalSpaceBuilderEnvelopeDto,
+          );
+        } catch {
+          /* ignore */
+        }
+      }) as EventListener);
+      es.addEventListener('snapshot', ((ev: MessageEvent) => {
+        try {
+          handlers.onSnapshot?.(
+            JSON.parse(String(ev.data)) as GoalSpaceBuilderSseSnapshot,
+          );
+        } catch {
+          /* ignore */
+        }
+      }) as EventListener);
+      es.onerror = (err) => handlers.onError?.(err);
+      return () => es.close();
+    },
     reportBuilderDevice: (
       spaceId: string,
       runId: string,
@@ -691,6 +727,20 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/cancel`,
         {},
       ),
+    pauseBuilderRun: (spaceId: string, runId: string) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/pause`,
+        {},
+      ),
+    resumeBuilderRun: (spaceId: string, runId: string) =>
+      request<GoalSpaceBuilderRunDetailDto>(
+        baseUrl,
+        'POST',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/resume`,
+        {},
+      ),
   };
 }
 
@@ -704,7 +754,22 @@ export type GoalSpaceBuilderEnvelopeDto = {
     kind: string;
     text: string;
     refs?: Record<string, string>;
+    /** 本轮发给 LLM 的 user prompt */
+    llmPrompt?: string;
   };
+};
+
+export type GoalSpaceBuilderSseSnapshot = {
+  status?: string;
+  awaitingDevice?: boolean;
+  pendingDevice?: {
+    planId?: string;
+    kind?: string;
+    commands?: string[];
+    expectLabel?: string;
+  };
+  caseId?: string;
+  draftStats?: { groups: number; states: number; edges: number };
 };
 
 export type GoalSpaceBuilderTurnDto =
