@@ -393,7 +393,17 @@ export function GoalSpacePanel({
     spaceId,
     libraryCaseIds,
     ensureSessionId: async () => {
-      if (sessionOpen && sessionId) return sessionId;
+      if (sessionOpen && sessionId) {
+        try {
+          const s = await client.getSession(sessionId);
+          if (s.status === 'open') {
+            setSession(s);
+            return s.sessionId;
+          }
+        } catch {
+          // 服务重启 purge 后旧 id 失效 → 重建
+        }
+      }
       const meta = (goalSpaceSpaces ?? []).find(
         (s) => s.spaceId === spaceId.trim(),
       );
@@ -1611,7 +1621,7 @@ export function GoalSpacePanel({
     samplingBound &&
     libraryConnected &&
     (libraryCaseCount ?? 0) > 0 &&
-    !grow.busy &&
+    !grow.active &&
     !libraryBusyFlag &&
     !bindBusy;
 
@@ -1804,7 +1814,7 @@ export function GoalSpacePanel({
                   ? spaceId
                   : SCRATCH_SPACE_ID
               }
-              disabled={!goalSpaceConnected || bindBusy || grow.busy}
+              disabled={!goalSpaceConnected || bindBusy || grow.active}
               onChange={(e) => void bindSelectedSpace(e.target.value)}
             >
               {spaceOptions.map((s) => (
@@ -1834,9 +1844,13 @@ export function GoalSpacePanel({
               }
               onClick={() => void onGrowSpaceFromCases()}
             >
-              {grow.busy ? '生长中…' : '基于用例采样'}
+              {grow.active
+                ? grow.busy
+                  ? '生长中…'
+                  : `生长中（${grow.runStatus ?? '服务端'}）…`
+                : '基于用例采样'}
             </button>
-            {grow.busy ? (
+            {grow.active ? (
               <>
                 <button
                   type="button"

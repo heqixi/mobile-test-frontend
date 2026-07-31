@@ -69,10 +69,22 @@ function draftFromViewModel(vm: SpaceGraphViewModel): LogicDraftSlice {
   };
 }
 
+/** 服务端 builder-run 仍需暂停/停止控件的状态（与本地 busy 解耦） */
+export function isLiveBuilderRunStatus(status: string | null | undefined): boolean {
+  return status === 'running' || status === 'blocked' || status === 'awaiting_device';
+}
+
+type SnapshotRun = Parameters<typeof projectSpaceGraphViewModel>[0] & {
+  status?: string;
+  awaitingDevice?: boolean;
+  paused?: boolean;
+};
+
 export function useSpaceGrow(args: UseSpaceGrowArgs) {
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
+  const [runStatus, setRunStatus] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<string | null>(null);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [viewModel, setViewModel] = useState<SpaceGraphViewModel | null>(null);
@@ -88,17 +100,26 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
   const busyRef = useRef(false);
   busyRef.current = busy;
 
-  const applySnapshot = useCallback(
-    (run: Parameters<typeof projectSpaceGraphViewModel>[0]) => {
-      if (run && 'runId' in run && run.runId) {
-        setRunId(run.runId);
-        runIdRef.current = run.runId;
+  const applySnapshot = useCallback((run: SnapshotRun | null | undefined) => {
+    if (run && 'runId' in run && run.runId) {
+      setRunId(run.runId);
+      runIdRef.current = run.runId;
+    }
+    if (run && typeof run.status === 'string' && run.status) {
+      // awaiting_device 可能只出现在 orch 投影；磁盘 status 仍是 running
+      const st =
+        run.awaitingDevice && run.status === 'running'
+          ? 'awaiting_device'
+          : run.status;
+      setRunStatus(st);
+      if (typeof run.paused === 'boolean') {
+        pausedRef.current = run.paused;
+        setPaused(run.paused);
       }
-      const vm = projectSpaceGraphViewModel(run);
-      if (vm) setViewModel(vm);
-    },
-    [],
-  );
+    }
+    const vm = projectSpaceGraphViewModel(run);
+    if (vm) setViewModel(vm);
+  }, []);
 
   const viewModelRef = useRef(viewModel);
   viewModelRef.current = viewModel;
@@ -170,6 +191,7 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
     setViewModel(null);
     setRunId(null);
     runIdRef.current = null;
+    setRunStatus(null);
     a.onClearChat?.();
     a.onChat?.({
       role: 'system',
@@ -277,10 +299,11 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       });
     } finally {
       setBusy(false);
-      setPaused(false);
-      pausedRef.current = false;
       abortRef.current = null;
-      // 保留 runId + viewModel，便于生长中/结束后继续改图
+      // 本地循环结束不等于服务端终态：保留 runStatus，便于继续显示暂停/停止
+      if (!pausedRef.current) {
+        setPaused(false);
+      }
     }
   }, [applySnapshot]);
 
@@ -293,7 +316,21 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       eventType: 'space_builder.pause',
       text: '生长已暂停',
     });
-  }, []);
+    const a = argsRef.current;
+    const rid = runIdRef.current ?? runId;
+    if (rid && a.spaceId.trim()) {
+      void a.client
+        .pauseBuilderRun(a.spaceId.trim(), rid)
+        .then((detail) => {
+          applySnapshot(detail as SnapshotRun);
+        })
+        .catch((err) => {
+          setStatusLine(
+            `暂停请求失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+  }, [runId, applySnapshot]);
 
   const resume = useCallback(() => {
     pausedRef.current = false;
@@ -304,25 +341,49 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       eventType: 'space_builder.resume',
       text: '生长继续',
     });
-  }, []);
+    const a = argsRef.current;
+    const rid = runIdRef.current ?? runId;
+    if (rid && a.spaceId.trim()) {
+      void a.client
+        .resumeBuilderRun(a.spaceId.trim(), rid)
+        .then((detail) => {
+          applySnapshot(detail as SnapshotRun);
+        })
+        .catch((err) => {
+          setStatusLine(
+            `继续请求失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+  }, [runId, applySnapshot]);
 
   const stop = useCallback(() => {
     pausedRef.current = false;
     setPaused(false);
     abortRef.current?.abort();
     const a = argsRef.current;
-    const rid = runId;
+    const rid = runIdRef.current ?? runId;
     if (rid && a.spaceId.trim()) {
       void a.client
         .cancelBuilderRun(a.spaceId.trim(), rid)
-        .catch(() => undefined);
+        .then((detail) => {
+          applySnapshot(detail as SnapshotRun);
+          setStatusLine(`生长已停止：${detail.status}`);
+        })
+        .catch(() => {
+          setRunStatus('cancelled');
+          setStatusLine('生长已停止');
+        });
+    } else {
+      setRunStatus(null);
     }
     setStatusLine('正在停止生长…');
-  }, [runId]);
+  }, [runId, applySnapshot]);
 
   /**
    * 选中 Space 时加载最近一次 builder-run 的 draft 到预览。
    * 生长草稿落在 builder-runs/，不会自动进 session；无此步则选中后图空白。
+   * 若服务端仍 running，会露出暂停/停止（不依赖本地 busy）。
    */
   const hydrateLatestRun = useCallback(async (targetSpaceId?: string) => {
     const a = argsRef.current;
@@ -331,45 +392,59 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       setViewModel(null);
       setRunId(null);
       runIdRef.current = null;
+      setRunStatus(null);
       setCoverage(null);
       return;
     }
     if (busyRef.current) return;
     try {
       const runs = await a.client.listBuilderRuns(sid);
-      const head = runs[0];
+      // 优先最新仍活跃的 run，否则退回列表头
+      const head =
+        runs.find((r) => isLiveBuilderRunStatus(r.status)) ?? runs[0];
       if (!head) {
         setViewModel(null);
         setRunId(null);
         runIdRef.current = null;
+        setRunStatus(null);
         setCoverage(null);
         setStatusLine('该 Space 尚无 builder-run 草稿');
         return;
       }
       const detail = await a.client.getBuilderRun(sid, head.runId);
-      applySnapshot(detail);
+      applySnapshot(detail as SnapshotRun);
       const cov = detail.coverage ?? detail.compiled?.coverage;
       setCoverage(
         cov
           ? `coverage ${(cov.ratio * 100).toFixed(0)}% (${cov.bound}/${cov.total}) · S=${detail.draftStats?.states ?? detail.draft?.states?.length ?? 0} E=${detail.draftStats?.edges ?? detail.draft?.edges?.length ?? 0}`
           : `run ${detail.runId} · ${detail.status} · S=${detail.draft?.states?.length ?? 0} E=${detail.draft?.edges?.length ?? 0}`,
       );
+      const live = isLiveBuilderRunStatus(detail.status) || detail.awaitingDevice;
       setStatusLine(
-        `已加载 builder-run ${detail.runId}（${detail.status}）· S=${detail.draft?.states?.length ?? 0} E=${detail.draft?.edges?.length ?? 0}`,
+        live
+          ? `服务端生长仍在进行：${detail.runId}（${detail.status}${detail.awaitingDevice ? ' · awaiting_device' : ''}）· 可用暂停/停止`
+          : `已加载 builder-run ${detail.runId}（${detail.status}）· S=${detail.draft?.states?.length ?? 0} E=${detail.draft?.edges?.length ?? 0}`,
       );
     } catch (e) {
       setViewModel(null);
       setRunId(null);
       runIdRef.current = null;
+      setRunStatus(null);
       setStatusLine(e instanceof Error ? e.message : String(e));
     }
   }, [applySnapshot]);
 
+  const serverActive = isLiveBuilderRunStatus(runStatus);
+  /** 本地循环中，或服务端 run 未终态：都要显示暂停/停止 */
+  const active = busy || serverActive;
+
   return useMemo(
     () => ({
       busy,
+      active,
       paused,
       runId,
+      runStatus,
       coverage,
       statusLine,
       viewModel,
@@ -384,8 +459,10 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
     }),
     [
       busy,
+      active,
       paused,
       runId,
+      runStatus,
       coverage,
       statusLine,
       viewModel,
