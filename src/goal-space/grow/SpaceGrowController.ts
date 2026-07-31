@@ -75,6 +75,15 @@ export function envelopesToChat(
         collapsedByDefault: text.length > 160,
       });
     } else if (kind === 'propose_round_settled') {
+      const prompt = env.summary?.llmPrompt?.trim();
+      if (prompt) {
+        out.push({
+          role: 'user',
+          eventType: 'space_builder.propose_prompt',
+          text: prompt,
+          collapsedByDefault: prompt.length > 160,
+        });
+      }
       out.push({
         role: 'agent',
         eventType: 'space_builder.proposal',
@@ -125,7 +134,7 @@ export function builderTurnsToChat(
 }
 
 /**
- * 创建 CorpusRun；仅在 verify_pending 时做 Device Worker，否则订投影等待终态。
+ * 创建 CorpusRun；SSE 实时灌聊天；仅在 verify_pending 时做 Device Worker。
  */
 export async function runSpaceGrow(
   input: RunSpaceGrowInput,
@@ -177,95 +186,132 @@ export async function runSpaceGrow(
   );
 
   let cursor = 0;
+  const seenEnvelopeIds = new Set<string>();
   const applyEnvelopes = (envs: GoalSpaceBuilderEnvelopeDto[] | undefined) => {
     if (!envs?.length) return;
+    const fresh: GoalSpaceBuilderEnvelopeDto[] = [];
     for (const env of envs) {
       if (env.cursor > cursor) cursor = env.cursor;
+      if (seenEnvelopeIds.has(env.envelopeId)) continue;
+      seenEnvelopeIds.add(env.envelopeId);
+      fresh.push(env);
     }
-    for (const msg of envelopesToChat(envs)) onChat?.(msg);
+    for (const msg of envelopesToChat(fresh)) onChat?.(msg);
   };
-  applyEnvelopes(created.envelopes);
+
+  let latestPending = created.pendingDevice;
+  let latestAwaiting = Boolean(created.awaitingDevice);
+  let latestStatus = created.status;
+
+  const closeSse = client.subscribeBuilderEvents(
+    spaceId,
+    created.runId,
+    {
+      onEnvelope: (env) => applyEnvelopes([env]),
+      onSnapshot: (snap) => {
+        latestAwaiting = Boolean(snap.awaitingDevice);
+        latestPending = snap.pendingDevice as GoalSpaceBuilderRunDetailDto['pendingDevice'];
+        if (snap.status) latestStatus = snap.status as GoalSpaceBuilderRunDetailDto['status'];
+        if (snap.caseId) onCaseChange?.(snap.caseId);
+        if (snap.draftStats) {
+          onStatus?.(
+            `生长中… ${snap.status ?? 'running'} · S=${snap.draftStats.states} E=${snap.draftStats.edges}`,
+          );
+        }
+      },
+    },
+    0,
+  );
+
+  const cleanup = () => {
+    try {
+      closeSse();
+    } catch {
+      /* ignore */
+    }
+  };
+  signal.addEventListener('abort', cleanup, { once: true });
 
   let finished: GoalSpaceBuilderRunDetailDto = created;
   let shownCaseId = libraryCases[0]?.caseId ?? null;
   if (shownCaseId) onCaseChange?.(shownCaseId);
 
-  for (let i = 0; i < maxDeviceRounds; i++) {
-    await throwIfAborted(created.runId);
-    while (isPaused()) {
+  try {
+    for (let i = 0; i < maxDeviceRounds; i++) {
       await throwIfAborted(created.runId);
-      await new Promise((r) => setTimeout(r, 120));
-    }
-    if (finished.status !== 'running') break;
-
-    const pending = finished.pendingDevice;
-    const awaiting =
-      finished.awaitingDevice === true ||
-      finished.episode?.status === 'sample_verify' ||
-      Boolean(pending);
-
-    if (awaiting && pending) {
-      const kind = (pending.kind ?? 'extend') as
-        | 'explore'
-        | 'extend'
-        | 'merge';
-      const cmds = pending.commands ?? [];
-      onChat?.({
-        role: 'system',
-        eventType:
-          kind === 'explore' ? 'space_builder.explore' : 'space_builder.verify',
-        text: `${kind}：${cmds.join(' → ') || '(观察屏，无 midscene)'}`,
-      });
-
-      const verified = await device.execute({
-        kind,
-        commands: cmds,
-        observeOnly: cmds.length === 0 && kind !== 'explore',
-        committedDelta: finished.episode?.pendingProposal?.delta,
-      });
-
-      const reported = await client.reportBuilderDevice(
-        spaceId,
-        created.runId,
-        {
-          observation: verified.observation,
-          liveScreen: verified.liveScreen,
-        },
-      );
-      pushSnapshot(reported);
-      const { envelopes } = await client.readBuilderEnvelopes(
-        spaceId,
-        created.runId,
-        cursor,
-      );
-      applyEnvelopes(envelopes);
-
-      const runningCaseId = reported.episode?.caseCursor.caseId;
-      if (runningCaseId && runningCaseId !== shownCaseId) {
-        shownCaseId = runningCaseId;
-        onCaseChange?.(runningCaseId);
+      while (isPaused()) {
+        await throwIfAborted(created.runId);
+        await new Promise((r) => setTimeout(r, 120));
       }
-      onStatus?.(
-        `生长中${isPaused() ? '（已暂停）' : ''}… case=${runningCaseId ?? '—'} · ${reported.episode?.status ?? reported.status} · Q=${reported.queueRemaining ?? 0} · S=${reported.draftStats?.states ?? 0} E=${reported.draftStats?.edges ?? 0}`,
-      );
-      finished = reported;
-      continue;
-    }
 
-    // 服务端仍在 propose（罕见竞态）或等待：拉投影 + envelopes
-    await new Promise((r) => setTimeout(r, 200));
-    finished = await client.getBuilderRun(spaceId, created.runId);
-    pushSnapshot(finished);
-    const { envelopes } = await client.readBuilderEnvelopes(
-      spaceId,
-      created.runId,
-      cursor,
-    );
-    applyEnvelopes(envelopes);
-    onStatus?.(
-      `生长中… ${finished.episode?.status ?? finished.status} · Q=${finished.queueRemaining ?? 0}`,
-    );
+      finished = await client.getBuilderRun(spaceId, created.runId);
+      pushSnapshot(finished);
+      latestPending = finished.pendingDevice ?? latestPending;
+      latestAwaiting =
+        finished.awaitingDevice === true || Boolean(finished.pendingDevice);
+      latestStatus = finished.status;
+
+      if (latestStatus !== 'running') break;
+
+      const pending = finished.pendingDevice ?? latestPending;
+      const awaiting =
+        latestAwaiting ||
+        finished.episode?.status === 'sample_verify' ||
+        Boolean(pending);
+
+      if (awaiting && pending) {
+        const kind = (pending.kind ?? 'extend') as
+          | 'explore'
+          | 'extend'
+          | 'merge';
+        const cmds = pending.commands ?? [];
+        onChat?.({
+          role: 'system',
+          eventType:
+            kind === 'explore' ? 'space_builder.explore' : 'space_builder.verify',
+          text: `${kind}：${cmds.join(' → ') || '(观察屏，无 midscene)'}`,
+        });
+
+        const verified = await device.execute({
+          kind,
+          commands: cmds,
+          observeOnly: cmds.length === 0 && kind !== 'explore',
+          committedDelta: finished.episode?.pendingProposal?.delta,
+        });
+
+        latestPending = undefined;
+        latestAwaiting = false;
+
+        const reported = await client.reportBuilderDevice(
+          spaceId,
+          created.runId,
+          {
+            observation: verified.observation,
+            liveScreen: verified.liveScreen,
+          },
+        );
+        pushSnapshot(reported);
+
+        const runningCaseId = reported.episode?.caseCursor.caseId;
+        if (runningCaseId && runningCaseId !== shownCaseId) {
+          shownCaseId = runningCaseId;
+          onCaseChange?.(runningCaseId);
+        }
+        onStatus?.(
+          `生长中${isPaused() ? '（已暂停）' : ''}… case=${runningCaseId ?? '—'} · ${reported.episode?.status ?? reported.status} · Q=${reported.queueRemaining ?? 0} · S=${reported.draftStats?.states ?? 0} E=${reported.draftStats?.edges ?? 0}`,
+        );
+        finished = reported;
+        continue;
+      }
+
+      // 等待服务端 pump / SSE：短轮询投影
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  } finally {
+    cleanup();
   }
 
+  finished = await client.getBuilderRun(spaceId, created.runId);
+  pushSnapshot(finished);
   return finished;
 }
