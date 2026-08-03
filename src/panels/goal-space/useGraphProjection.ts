@@ -224,7 +224,15 @@ export function useGraphProjection(
       );
       const edges: Edge<GraphTransitionEdgeData>[] = (
         source.logicEdges ?? []
-      ).map((e) => {
+      )
+        .filter(
+          (e) =>
+            Boolean(e.fromStateId?.trim()) &&
+            Boolean(e.toStateId?.trim()) &&
+            source.logicStates!.some((s) => s.id === e.fromStateId) &&
+            source.logicStates!.some((s) => s.id === e.toStateId),
+        )
+        .map((e) => {
         const pending = pendingEdges.has(e.id);
         return {
           id: e.id,
