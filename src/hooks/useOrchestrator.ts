@@ -266,6 +266,9 @@ export function useOrchestrator() {
   );
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentLoading, setAgentLoading] = useState(false);
+  /** SSE 回调读最新本端跑批态（避免闭包过期） */
+  const agentLoadingRef = useRef(false);
+  agentLoadingRef.current = agentLoading;
 
   const [libraryStatus, setLibraryStatus] = useState<ConnectorStatusDto | null>(
     null,
@@ -364,6 +367,8 @@ export function useOrchestrator() {
     useState(false);
   const [librarySequentialRunning, setLibrarySequentialRunning] =
     useState(false);
+  const librarySequentialRunningRef = useRef(false);
+  librarySequentialRunningRef.current = librarySequentialRunning;
   /** 依次跑下一案时是否跳过已成功 / 已失败（默认跳过；运行中可改，以 ref 实时生效） */
   const [skipPassedCases, setSkipPassedCasesState] = useState(true);
   const [skipFailedCases, setSkipFailedCasesState] = useState(true);
@@ -553,13 +558,73 @@ export function useOrchestrator() {
     return () => clearInterval(timer);
   }, [refreshCases, refreshHealth, refreshVitest]);
 
-  /** 常驻订阅 Agent SSE；按 activeStreamId 过滤进对话流 */
+  /**
+   * 常驻订阅 Agent SSE。
+   * - 本端正在跑 Instruction 时：只收 activeStreamId（避免串流）
+   * - 空闲时：镜像全部事件（含 CLI `case run`），并 ack playground_run 驱动控机对话
+   */
   useEffect(() => {
     const unsubscribe = agentClient.subscribeEvents(
       (event) => {
+        const localDriving = agentLoadingRef.current;
         const active = activeStreamIdRef.current;
-        if (active && event.streamId && event.streamId !== active) return;
+        if (
+          localDriving &&
+          active &&
+          event.streamId &&
+          event.streamId !== active
+        ) {
+          return;
+        }
+        // CLI / 远端流：空闲时跟随最新 stream，便于控机 ack 与对话对齐
+        if (!localDriving && event.streamId) {
+          activeStreamIdRef.current = event.streamId;
+        }
         setAgentChatMessages((prev) => [...prev, eventToChatMessage(event)]);
+
+        if (
+          event.type === 'episode.started' &&
+          event.instructionId &&
+          !localDriving
+        ) {
+          const instructionId = event.instructionId;
+          setActiveInstructionId(instructionId);
+          setAgentRunStates((prev) => ({
+            ...prev,
+            [instructionId]: {
+              instructionId,
+              status: 'running',
+              startedAt: event.at ?? new Date().toISOString(),
+            },
+          }));
+        }
+        if (
+          (event.type === 'episode.completed' ||
+            event.type === 'episode.failed' ||
+            event.type === 'episode.aborted') &&
+          event.instructionId &&
+          !localDriving
+        ) {
+          const instructionId = event.instructionId;
+          const status =
+            event.type === 'episode.completed'
+              ? 'completed'
+              : event.type === 'episode.aborted'
+                ? 'aborted'
+                : 'failed';
+          setAgentRunStates((prev) => ({
+            ...prev,
+            [instructionId]: {
+              ...(prev[instructionId] ?? {
+                instructionId,
+                startedAt: event.at,
+              }),
+              instructionId,
+              status,
+              finishedAt: event.at ?? new Date().toISOString(),
+            },
+          }));
+        }
 
         if (
           event.type === 'turn.visual_evidence' &&
@@ -728,6 +793,7 @@ export function useOrchestrator() {
       setLibraryCompiledCount(0);
       setLibraryReports([]);
       setActiveLibraryReport(null);
+      activeLibraryReportIdRef.current = null;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2609,39 +2675,37 @@ export function useOrchestrator() {
         libraryUrl.trim() || LIBRARY_BASE,
       );
 
-      const orphanRunning =
+      /**
+       * CLI / 远端可能正在跑该 session。
+       * 旧逻辑会把「本页未驱动的 running」当成 orphan 打断，导致 CLI↔FE 不同步。
+       * 现改为：直接跟随远端状态，不改写。
+       */
+      const remoteRunning =
         session.status === 'running' && !librarySequentialRunning;
-      if (orphanRunning) {
-        const stuck = session.cases.filter((c) => c.status === 'running');
-        session = await caseClient.patchRunSession(
-          sessionId,
-          {
-            status: 'paused',
-            cursorCaseId: null,
-            cases: stuck.map((c) => ({
-              caseId: c.caseId,
-              status: 'interrupted' as const,
-              title: c.title,
-              result: c.result ?? {
-                caseId: c.caseId,
-                title: c.title,
-                status: 'interrupted' as const,
-                durationMs: 0,
-                reason: 'interrupted',
-                instructionResults: [],
-              },
-            })),
-          },
-          libraryUrl.trim() || LIBRARY_BASE,
-        );
+      if (remoteRunning) {
+        setActiveRunSession(session);
+        activeRunSessionIdRef.current = session.sessionId;
         try {
-          const list = await caseClient.listRunSessions(
-            libraryUrl.trim() || LIBRARY_BASE,
+          localStorage.setItem(
+            'omc.library.activeRunSessionId',
+            session.sessionId,
           );
-          setLibraryRunSessions(list);
         } catch {
           /* ignore */
         }
+        // 不自动跳转报告页；仅当用户已打开同一份报告时原地刷新
+        if (
+          session.reportId &&
+          activeLibraryReportIdRef.current === session.reportId
+        ) {
+          try {
+            const report = await caseClient.connectorGetReport(session.reportId);
+            setActiveLibraryReport(report);
+          } catch {
+            /* report may not exist yet */
+          }
+        }
+        return;
       }
 
       setActiveRunSession(session);
@@ -2654,17 +2718,17 @@ export function useOrchestrator() {
       } catch {
         /* ignore */
       }
-      if (session.reportId) {
+      // 不自动跳转报告页；仅当用户已打开同一份报告时原地刷新
+      if (
+        session.reportId &&
+        activeLibraryReportIdRef.current === session.reportId
+      ) {
         try {
           const report = await caseClient.connectorGetReport(session.reportId);
-          activeLibraryReportIdRef.current = report.reportId;
           setActiveLibraryReport(report);
         } catch {
           /* report may not exist yet */
         }
-      } else {
-        activeLibraryReportIdRef.current = null;
-        setActiveLibraryReport(null);
       }
     },
     [librarySequentialRunning, libraryUrl],
@@ -2683,6 +2747,112 @@ export function useOrchestrator() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [libraryUrl]);
+
+  /**
+   * CLI 跑批时：轮询 session 列表 + 当前 session 详情，同步用例面板状态。
+   * 若发现远端 running 且本端未驱动，自动跟随该 session。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled) return;
+      try {
+        const base = libraryUrl.trim() || LIBRARY_BASE;
+        const list = await caseClient.listRunSessions(base);
+        if (cancelled) return;
+        setLibraryRunSessions(list);
+        // 同步用例列表（hasCompiled 等），CLI compile 后面板能更新
+        void refreshLibraryList().catch(() => undefined);
+        if (librarySequentialRunningRef.current) return;
+        const remote =
+          list.find((s) => s.status === 'running') ??
+          list.find((s) => s.status === 'paused');
+        const currentId = activeRunSessionIdRef.current;
+        if (remote && remote.sessionId !== currentId && remote.status === 'running') {
+          await selectLibraryRunSession(remote.sessionId);
+          return;
+        }
+        const followId = currentId ?? remote?.sessionId;
+        if (!followId) return;
+        const detail = await caseClient.getRunSession(followId, base);
+        if (cancelled) return;
+        setActiveRunSession(detail);
+        activeRunSessionIdRef.current = detail.sessionId;
+        // 不自动跳转报告页；仅当用户已打开同一份报告时原地刷新
+        if (
+          detail.reportId &&
+          activeLibraryReportIdRef.current === detail.reportId
+        ) {
+          try {
+            const report = await caseClient.connectorGetReport(detail.reportId);
+            if (!cancelled) {
+              setActiveLibraryReport(report);
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      } catch {
+        /* ignore transient */
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [libraryUrl, selectLibraryRunSession, refreshLibraryList]);
+
+  /**
+   * 镜像 CLI `device act` / grow freeform：轮询 executor /activity → 对话流。
+   * Agent playground_run 路径已由 SSE+UniversalPlayground 覆盖，此处补 silent freeform。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    let since: string | null = null;
+    const seen = new Set<string>();
+    const tick = async () => {
+      if (cancelled) return;
+      try {
+        const res = await executorClient.listActivity(since ?? undefined);
+        if (cancelled || !res.items?.length) return;
+        for (const item of res.items) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          setAgentChatMessages((prev) => [
+            ...prev,
+            {
+              id: `exec-${item.id}`,
+              at: item.at,
+              role: item.ok ? 'system' : 'system',
+              eventType: 'executor.freeform',
+              text: item.ok
+                ? `控机 · ${item.prompt}${item.durationMs != null ? ` · ${item.durationMs}ms` : ''}`
+                : `控机失败 · ${item.prompt} · ${item.error ?? 'error'}`,
+              verdict: item.ok ? undefined : 'failed',
+              collapsedByDefault: item.prompt.length > 160,
+            },
+          ]);
+        }
+        const last = res.items[res.items.length - 1];
+        if (last?.at) since = last.at;
+      } catch {
+        /* ignore */
+      }
+    };
+    // 首次只锚定游标，避免把历史灌进对话
+    void executorClient.listActivity().then((res) => {
+      if (cancelled) return;
+      since = res.latestAt;
+      for (const item of res.items ?? []) seen.add(item.id);
+    });
+    const timer = setInterval(() => void tick(), 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   const compileAll = useCallback(
     async (caseId?: string) => {
