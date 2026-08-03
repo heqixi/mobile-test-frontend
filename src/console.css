@@ -190,6 +190,22 @@
   overflow: hidden;
 }
 
+.omc-device-mirror-log {
+  flex: 0 1 auto;
+  max-height: 42%;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  background: #1a1a1a;
+}
+
+.omc-device-mirror-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
 .omc-chat-v-resizer {
   flex: 0 0 5px;
   cursor: row-resize;
@@ -2506,16 +2522,89 @@ button.omc-library-session-badge-reset:disabled {
 
 .omc-gs-space-picker {
   margin-top: 8px;
+  position: relative;
+  max-width: 420px;
+}
+
+.omc-gs-space-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.omc-gs-space-trigger:hover,
+.omc-gs-space-trigger.open {
+  border-color: #94a3b8;
+  background: #fff;
+}
+
+.omc-gs-space-trigger-label {
+  flex-shrink: 0;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.omc-gs-space-trigger-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omc-gs-space-trigger-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #64748b;
+  background: #e2e8f0;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.omc-gs-space-trigger-caret {
+  flex-shrink: 0;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.omc-gs-space-popover {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  min-width: 280px;
+  max-width: 480px;
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.omc-gs-space-popover-hint {
+  margin: 0 0 6px;
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .omc-gs-space-list {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 160px;
+  max-height: 220px;
   overflow: auto;
 }
 

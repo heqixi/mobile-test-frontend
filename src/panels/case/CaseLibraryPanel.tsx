@@ -229,6 +229,8 @@ export function CaseLibraryPanel(props: Props) {
   const [orderIds, setOrderIds] = useState<string[]>([]);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [reorderSaving, setReorderSaving] = useState(false);
+  const [spacePickerOpen, setSpacePickerOpen] = useState(false);
+  const spacePickerRef = useRef<HTMLDivElement | null>(null);
   const busy =
     props.loading || props.agentLoading === true || reorderSaving;
   /** Agent 执行中仍允许编辑 Instruction（与运行互不阻塞） */
@@ -265,6 +267,34 @@ export function CaseLibraryPanel(props: Props) {
       return next;
     });
   }, [props.list, draggingId, reorderSaving]);
+
+  useEffect(() => {
+    if (!spacePickerOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const el = spacePickerRef.current;
+      if (!el) return;
+      if (e.target instanceof Node && !el.contains(e.target)) {
+        setSpacePickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSpacePickerOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [spacePickerOpen]);
+
+  const activeGoalSpace = useMemo(() => {
+    const id = props.activeGoalSpaceId;
+    if (!id) return null;
+    return props.goalSpaceSpaces.find((s) => s.spaceId === id) ?? null;
+  }, [props.activeGoalSpaceId, props.goalSpaceSpaces]);
+
+  const selectedGoalSpaceCount = props.selectedGoalSpaceIds.length;
 
   const byId = useMemo(() => {
     const map = new Map<string, ConnectedCaseSummaryDto>();
@@ -541,50 +571,101 @@ export function CaseLibraryPanel(props: Props) {
           <div className="omc-error">{props.goalSpaceError}</div>
         )}
         {props.goalSpaceConnected && (
-          <div className="omc-gs-space-picker">
-            <p className="omc-muted">
-              勾选 Agent 可检索的 space（按需 ContextPack，非整图灌入）。采样主
-              space 点右侧「采样」。
-            </p>
+          <div className="omc-gs-space-picker" ref={spacePickerRef}>
             {props.goalSpaceSpaces.length === 0 ? (
               <p className="omc-muted">尚无 space，请先在「目标采样」提交版本</p>
             ) : (
-              <ul className="omc-gs-space-list">
-                {props.goalSpaceSpaces.map((s) => {
-                  const checked = props.selectedGoalSpaceIds.includes(s.spaceId);
-                  const isActive = props.activeGoalSpaceId === s.spaceId;
-                  return (
-                    <li key={s.spaceId} className="omc-gs-space-row">
-                      <label className="omc-gs-space-check">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => props.onToggleGoalSpaceId(s.spaceId)}
-                        />
-                        <span>
-                          <strong>{s.displayName || s.spaceId}</strong>
-                          <code className="omc-muted"> {s.spaceId}</code>
-                          {s.latestVersion ? (
-                            <span className="omc-muted">
-                              {' '}
-                              · latest {s.latestVersion}
-                            </span>
-                          ) : null}
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        className={`omc-btn link${isActive ? ' omc-gs-space-active' : ''}`}
-                        disabled={!checked}
-                        title="设为采样主 space"
-                        onClick={() => props.onSetActiveGoalSpaceId(s.spaceId)}
-                      >
-                        {isActive ? '采样中' : '采样'}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <>
+                <button
+                  type="button"
+                  className={`omc-gs-space-trigger${spacePickerOpen ? ' open' : ''}`}
+                  aria-expanded={spacePickerOpen}
+                  aria-haspopup="listbox"
+                  title="勾选 Agent 可检索的 space；右侧「采样」设为采样主"
+                  onClick={() => setSpacePickerOpen((v) => !v)}
+                >
+                  <span className="omc-gs-space-trigger-label">选择 Space</span>
+                  <span className="omc-gs-space-trigger-value">
+                    {activeGoalSpace ? (
+                      <>
+                        <strong>
+                          {activeGoalSpace.displayName ||
+                            activeGoalSpace.spaceId}
+                        </strong>
+                        {activeGoalSpace.latestVersion ? (
+                          <span className="omc-muted">
+                            {' '}
+                            · latest {activeGoalSpace.latestVersion}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className="omc-muted">未设采样主</span>
+                    )}
+                  </span>
+                  {selectedGoalSpaceCount > 0 ? (
+                    <span className="omc-gs-space-trigger-count">
+                      检索 {selectedGoalSpaceCount}
+                    </span>
+                  ) : null}
+                  <span className="omc-gs-space-trigger-caret" aria-hidden>
+                    {spacePickerOpen ? '▴' : '▾'}
+                  </span>
+                </button>
+                {spacePickerOpen ? (
+                  <div
+                    className="omc-gs-space-popover"
+                    role="listbox"
+                    aria-label="Space 列表"
+                  >
+                    <p className="omc-muted omc-gs-space-popover-hint">
+                      勾选 Agent 可检索的 space（按需 ContextPack）。采样主点右侧「采样」。
+                    </p>
+                    <ul className="omc-gs-space-list">
+                      {props.goalSpaceSpaces.map((s) => {
+                        const checked = props.selectedGoalSpaceIds.includes(
+                          s.spaceId,
+                        );
+                        const isActive = props.activeGoalSpaceId === s.spaceId;
+                        return (
+                          <li key={s.spaceId} className="omc-gs-space-row">
+                            <label className="omc-gs-space-check">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  props.onToggleGoalSpaceId(s.spaceId)
+                                }
+                              />
+                              <span>
+                                <strong>{s.displayName || s.spaceId}</strong>
+                                <code className="omc-muted"> {s.spaceId}</code>
+                                {s.latestVersion ? (
+                                  <span className="omc-muted">
+                                    {' '}
+                                    · latest {s.latestVersion}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </label>
+                            <button
+                              type="button"
+                              className={`omc-btn link${isActive ? ' omc-gs-space-active' : ''}`}
+                              disabled={!checked}
+                              title="设为采样主 space"
+                              onClick={() =>
+                                props.onSetActiveGoalSpaceId(s.spaceId)
+                              }
+                            >
+                              {isActive ? '采样中' : '采样'}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         )}
