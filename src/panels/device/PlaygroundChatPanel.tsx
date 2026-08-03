@@ -506,6 +506,34 @@ export function PlaygroundChatPanel({
 
   const playgroundOnline = playgroundOk === true && playgroundSDK && ready;
 
+  /** CLI freeform / grow walk：仅镜像「正在执行」的一步，不堆历史（历史留给下方 agent 流里的非控机消息） */
+  const isDeviceMirrorEvent = (t: string) =>
+    t === 'executor.freeform' ||
+    t === 'space_builder.walk' ||
+    t === 'space_builder.verify_pending' ||
+    t === 'space_builder.verify' ||
+    t.startsWith('space_builder.walk');
+
+  const deviceMirrorMessages = useMemo(() => {
+    // 从最新往前找：未结算的 verify_pending 才算「当前」；已 verify / freeform 完成则不展示
+    for (let i = agentChatMessages.length - 1; i >= 0; i--) {
+      const m = agentChatMessages[i];
+      const t = m.eventType ?? '';
+      if (!isDeviceMirrorEvent(t)) continue;
+      if (t === 'space_builder.verify_pending') return [m];
+      // 最近一条已是结果/完成态 → 当前无控机中的动作
+      return [];
+    }
+    return [];
+  }, [agentChatMessages]);
+
+  /** 采样/Agent 对话：保留历史；控机类事件不进此流（避免与上方面板重复堆日志） */
+  const agentStreamMessages = useMemo(
+    () =>
+      agentChatMessages.filter((m) => !isDeviceMirrorEvent(m.eventType ?? '')),
+    [agentChatMessages],
+  );
+
   return (
     <section className="omc-playground-chat">
       <div className="omc-playground-chat-header">
@@ -528,6 +556,31 @@ export function PlaygroundChatPanel({
           className="omc-chat-playground-pane"
           style={{ flex: `${playgroundShare} 1 0` }}
         >
+          {deviceMirrorMessages.length > 0 ? (
+            <div className="omc-device-mirror-log" aria-label="当前远端控机">
+              <p className="omc-muted omc-device-mirror-title">
+                当前控机（grow walk / CLI）
+              </p>
+              {deviceMirrorMessages.map((item) => (
+                <div
+                  key={item.id}
+                  className="omc-orchestrate-log-item omc-agent-chat-item"
+                  data-role={item.role}
+                  data-verdict={item.verdict}
+                >
+                  <div className="omc-agent-chat-meta">
+                    <span>{item.role}</span>
+                    {item.eventType && <code>{item.eventType}</code>}
+                    <span className="omc-muted">{item.at.slice(11, 19)}</span>
+                  </div>
+                  <FoldableText
+                    text={item.text}
+                    collapsedByDefault={false}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : null}
           {playgroundOnline ? (
             <>
               <span className="omc-muted omc-playground-url">
@@ -620,10 +673,9 @@ export function PlaygroundChatPanel({
           </p>
 
           <div className="omc-orchestrate-log omc-agent-chat-log" ref={streamRef}>
-            {orchestrateLog.length === 0 && agentChatMessages.length === 0 && (
+            {orchestrateLog.length === 0 && agentStreamMessages.length === 0 && (
               <p className="omc-muted">
-                Case「编排下一步」与右侧 Agent「运行」的 SSE（含 user
-                消息）都会显示在这里。超长消息默认折叠。
+                Case「编排下一步」、Agent SSE，以及采样（grow）对话会显示在这里。超长消息默认折叠。
               </p>
             )}
 
@@ -641,7 +693,7 @@ export function PlaygroundChatPanel({
               </div>
             ))}
 
-            {agentChatMessages.map((item) => (
+            {agentStreamMessages.map((item) => (
               <div
                 key={item.id}
                 className="omc-orchestrate-log-item omc-agent-chat-item"
