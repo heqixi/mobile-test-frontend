@@ -27,7 +27,17 @@ type ViewMode = 'draft' | 'version';
 
 /** 列表置顶的空临时 Space：选中即绑定，不加载历史 builder-run */
 const SCRATCH_SPACE_ID = '临时采样';
+/** Session 下拉：默认「新建 Session」 */
+const SESSION_PICK_NEW = '__new__';
 
+function formatSessionOption(s: GoalSpaceSessionDto): string {
+  const short = s.sessionId.slice(0, 8);
+  const n = s.states?.length ?? 0;
+  const e = s.edges?.length ?? 0;
+  const name = s.displayName?.trim();
+  const when = s.updatedAt ? s.updatedAt.slice(5, 16).replace('T', ' ') : '';
+  return `${name ? `${name} · ` : ''}${short}… · S=${n} E=${e}${when ? ` · ${when}` : ''}`;
+}
 export type GoalSpacePanelBindProps = {
   goalSpaceUrl: string;
   goalSpaceConnected: boolean;
@@ -99,6 +109,10 @@ export function GoalSpacePanel({
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [session, setSession] = useState<GoalSpaceSessionDto | null>(null);
+  /** 下拉选中：新建 or 已有 open session id */
+  const [sessionPick, setSessionPick] = useState<string>(SESSION_PICK_NEW);
+  const [openSessions, setOpenSessions] = useState<GoalSpaceSessionDto[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
   const [screenName, setScreenName] = useState('');
   const [markGroupId, setMarkGroupId] = useState('');
   const [newGroupLabel, setNewGroupLabel] = useState('');
@@ -387,13 +401,60 @@ export function GoalSpacePanel({
   );
   const libraryCaseCount = libraryList.length;
 
+  const refreshOpenSessions = useCallback(
+    async (forSpaceId?: string) => {
+      const sid = (forSpaceId ?? spaceId).trim();
+      if (!sid || !goalSpaceConnected) {
+        setOpenSessions([]);
+        return [];
+      }
+      setSessionsLoading(true);
+      try {
+        const list = await client.listOpenSessions(sid);
+        setOpenSessions(list);
+        return list;
+      } catch {
+        setOpenSessions([]);
+        return [];
+      } finally {
+        setSessionsLoading(false);
+      }
+    },
+    [client, spaceId, goalSpaceConnected],
+  );
+
+  const createFreshSession = useCallback(
+    async (forSpaceId: string) => {
+      const meta = (goalSpaceSpaces ?? []).find((s) => s.spaceId === forSpaceId);
+      const s = await client.createSession({
+        spaceId: forSpaceId,
+        displayName: meta?.displayName ?? forSpaceId,
+        forceNew: true,
+        ...(forSpaceId === SCRATCH_SPACE_ID
+          ? { seedGroups: [{ id: 'g_default', label: '默认分区' }] }
+          : meta?.latestVersion
+            ? {}
+            : { seedGroups: [{ id: 'g_default', label: '默认分区' }] }),
+      });
+      return s;
+    },
+    [client, goalSpaceSpaces],
+  );
+
   const grow = useSpaceGrow({
     client,
     device: deviceVerify,
     spaceId,
+    sessionId,
     libraryCaseIds,
     ensureSessionId: async () => {
-      if (sessionOpen && sessionId) {
+      // 明确选中已有 session
+      if (
+        sessionPick !== SESSION_PICK_NEW &&
+        sessionOpen &&
+        sessionId &&
+        sessionPick === sessionId
+      ) {
         try {
           const s = await client.getSession(sessionId);
           if (s.status === 'open') {
@@ -401,24 +462,25 @@ export function GoalSpacePanel({
             return s.sessionId;
           }
         } catch {
-          // 服务重启 purge 后旧 id 失效 → 重建
+          /* fall through → 新建 */
         }
       }
-      const meta = (goalSpaceSpaces ?? []).find(
-        (s) => s.spaceId === spaceId.trim(),
-      );
-      const s = await client.createSession({
-        spaceId: spaceId.trim(),
-        displayName: meta?.displayName,
-        fromVersion: meta?.latestVersion ?? selectedVersion ?? undefined,
-        seedGroups: meta?.latestVersion
-          ? undefined
-          : [{ id: 'g_default', label: '默认分区' }],
-      });
+      // 默认 / 失效：新建 Session
+      const s = await createFreshSession(spaceId.trim());
       setSessionId(s.sessionId);
       setSession(s);
+      setSessionPick(s.sessionId);
       setViewMode('draft');
+      await refreshOpenSessions(spaceId.trim());
       return s.sessionId;
+    },
+    onSessionResolved: (s) => {
+      // 仅在已选具体 session 时同步；「新建」不被 hydrate 抢成最近 run
+      if (sessionPick === SESSION_PICK_NEW) return;
+      setSessionId(s.sessionId);
+      setSession(s);
+      setSessionPick(s.sessionId);
+      if (s.cursorKeyframeId) setFromId(s.cursorKeyframeId);
     },
     onChat: (msg) => onAppendAgentChat?.(msg),
     onClearChat: onClearAgentChat,
@@ -427,6 +489,7 @@ export function GoalSpacePanel({
     },
     onSessionRefresh: async (sid) => {
       await refreshSession(sid, { syncFromFromCursor: false });
+      await refreshOpenSessions();
     },
   });
 
@@ -434,13 +497,20 @@ export function GoalSpacePanel({
     if (grow.statusLine != null) setStatus(grow.statusLine);
   }, [grow.statusLine]);
 
-  // 选中非临时 Space 时加载最近 builder-run；临时 Space 保留当前预览（生长结果），切走再选回由 bind 清空
+  // 选中非临时 Space 且已选具体 session 时 hydrate；「新建」等 create 后再 hydrate
   useEffect(() => {
     if (!goalSpaceConnected || !spaceId.trim() || grow.busy) return;
     if (spaceId === SCRATCH_SPACE_ID) return;
+    if (!sessionId || sessionPick === SESSION_PICK_NEW) return;
     void grow.hydrateLatestRun(spaceId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [goalSpaceConnected, spaceId, grow.busy]);
+  }, [goalSpaceConnected, spaceId, sessionId, sessionPick, grow.busy]);
+
+  // Space 变化时刷新 session 列表
+  useEffect(() => {
+    if (!goalSpaceConnected || !spaceId.trim()) return;
+    void refreshOpenSessions(spaceId);
+  }, [goalSpaceConnected, spaceId, refreshOpenSessions]);
 
   const onSessionUpdated = useCallback((s: GoalSpaceSessionDto) => {
     setSession(s);
@@ -1169,16 +1239,20 @@ export function GoalSpacePanel({
   const onCreate = async () => {
     setBusy(true);
     try {
-      // 后端 create 会 purge 同 space 的 open 草稿；前端同步清本地会话态
-      const s = await client.createSession({ spaceId: spaceId.trim() });
+      const s = await client.createSession({
+        spaceId: spaceId.trim(),
+        forceNew: true,
+      });
       setSessionId(s.sessionId);
       setSession(s);
+      setSessionPick(s.sessionId);
       setStatus(`session ${s.sessionId}`);
       setSelectedId(null);
       setAnnotateDraft(null);
       setFromId(s.cursorKeyframeId ?? '');
       setPinnedKeyframeId(null);
       setViewMode('draft');
+      await refreshOpenSessions();
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1196,10 +1270,12 @@ export function GoalSpacePanel({
       });
       setSessionId(s.sessionId);
       setSession(s);
+      setSessionPick(s.sessionId);
       setFromId(s.cursorKeyframeId ?? '');
       setPinnedKeyframeId(null);
       setViewMode('draft');
       setLiveEnabled(true);
+      await refreshOpenSessions();
       const cursorId = s.cursorKeyframeId;
       const kf = cursorId
         ? s.keyframes.find((k) => k.keyframeId === cursorId)
@@ -1646,6 +1722,7 @@ export function GoalSpacePanel({
       setSamplingBoundSpaceId(id);
       setSessionId(s.sessionId);
       setSession(s);
+      setSessionPick(s.sessionId);
       setSelectedId(null);
       setAnnotateDraft(null);
       setFromId(s.cursorKeyframeId ?? '');
@@ -1656,7 +1733,83 @@ export function GoalSpacePanel({
     [onActiveGoalSpaceIdChange],
   );
 
-  /** 选中列表项即绑定该 Space */
+  const selectExistingSession = useCallback(
+    async (sid: string) => {
+      if (!sid || sid === SESSION_PICK_NEW) return;
+      setBindBusy(true);
+      try {
+        const s = await client.getSession(sid);
+        if (s.status !== 'open') {
+          setStatus('该 Session 已关闭，请另选或新建');
+          await refreshOpenSessions();
+          setSessionPick(SESSION_PICK_NEW);
+          return;
+        }
+        setSessionId(s.sessionId);
+        setSession(s);
+        setSessionPick(s.sessionId);
+        setFromId(s.cursorKeyframeId ?? '');
+        setSelectedId(null);
+        setViewMode('draft');
+        setStatus(`已切换 Session ${s.sessionId.slice(0, 8)}…`);
+        if (spaceId && spaceId !== SCRATCH_SPACE_ID) {
+          void grow.hydrateLatestRun(spaceId, s.sessionId);
+        }
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : String(e));
+        setSessionPick(SESSION_PICK_NEW);
+      } finally {
+        setBindBusy(false);
+      }
+    },
+    [client, refreshOpenSessions, spaceId, grow],
+  );
+
+  const onSessionPickChange = useCallback(
+    async (value: string) => {
+      if (value === SESSION_PICK_NEW) {
+        if (!spaceId.trim() || !samplingBound) {
+          setSessionPick(SESSION_PICK_NEW);
+          setSessionId(null);
+          setSession(null);
+          return;
+        }
+        setBindBusy(true);
+        try {
+          const s = await createFreshSession(spaceId.trim());
+          applyBoundSession(
+            spaceId.trim(),
+            s,
+            `已新建 Session ${s.sessionId.slice(0, 8)}…`,
+          );
+          await refreshOpenSessions(spaceId.trim());
+          if (spaceId !== SCRATCH_SPACE_ID) {
+            void grow.hydrateLatestRun(spaceId, s.sessionId);
+          } else {
+            void grow.hydrateLatestRun('');
+          }
+        } catch (e) {
+          setStatus(e instanceof Error ? e.message : String(e));
+          setSessionPick(SESSION_PICK_NEW);
+        } finally {
+          setBindBusy(false);
+        }
+        return;
+      }
+      await selectExistingSession(value);
+    },
+    [
+      spaceId,
+      samplingBound,
+      createFreshSession,
+      applyBoundSession,
+      refreshOpenSessions,
+      grow,
+      selectExistingSession,
+    ],
+  );
+
+  /** 选中列表项即绑定该 Space；Session 默认「新建」，不立刻落盘 */
   const bindSelectedSpace = useCallback(
     async (id: string) => {
       const target = id.trim();
@@ -1665,36 +1818,38 @@ export function GoalSpacePanel({
         return;
       }
       if (!target || bindBusy) return;
-      if (target === samplingBoundSpaceId && target === spaceId && sessionOpen) {
+      if (
+        target === samplingBoundSpaceId &&
+        target === spaceId &&
+        sessionPick === SESSION_PICK_NEW &&
+        !sessionId
+      ) {
         return;
       }
       setBindBusy(true);
       try {
+        onActiveGoalSpaceIdChange(target);
+        setSamplingBoundSpaceId(target);
+        setSessionPick(SESSION_PICK_NEW);
+        setSessionId(null);
+        setSession(null);
+        setSelectedId(null);
+        setAnnotateDraft(null);
+        setFromId('');
+        setPinnedKeyframeId(null);
+        setViewMode('draft');
+
+        await refreshOpenSessions(target);
         if (target === SCRATCH_SPACE_ID) {
-          const s = await client.createSession({
-            spaceId: SCRATCH_SPACE_ID,
-            displayName: SCRATCH_SPACE_ID,
-            seedGroups: [{ id: 'g_default', label: '默认分区' }],
-          });
           await onRefreshGoalSpaces?.();
-          applyBoundSession(SCRATCH_SPACE_ID, s, '已绑定临时空 Space「临时采样」');
-          void grow.hydrateLatestRun('');
-          return;
         }
-        const meta = (goalSpaceSpaces ?? []).find((s) => s.spaceId === target);
-        const s = await client.createSession({
-          spaceId: target,
-          displayName: meta?.displayName ?? target,
-          fromVersion: meta?.latestVersion,
-          seedGroups: meta?.latestVersion
-            ? undefined
-            : [{ id: 'g_default', label: '默认分区' }],
-        });
-        applyBoundSession(
-          target,
-          s,
-          `已绑定 Space ${target}`,
+        setStatus(
+          target === SCRATCH_SPACE_ID
+            ? '已绑定临时空 Space「临时采样」· 默认新建 Session'
+            : `已绑定 Space ${target} · 默认新建 Session`,
         );
+        // 清空生长态；真正开生长时 ensureSessionId 再 forceNew
+        void grow.hydrateLatestRun('');
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
       } finally {
@@ -1706,11 +1861,11 @@ export function GoalSpacePanel({
       bindBusy,
       samplingBoundSpaceId,
       spaceId,
-      sessionOpen,
-      client,
+      sessionPick,
+      sessionId,
+      onActiveGoalSpaceIdChange,
+      refreshOpenSessions,
       onRefreshGoalSpaces,
-      applyBoundSession,
-      goalSpaceSpaces,
       grow,
     ],
   );
@@ -1827,8 +1982,41 @@ export function GoalSpacePanel({
             </select>
           </label>
 
+          <label className="omc-gs-field inline omc-gs-space-select-row">
+            <span>Session</span>
+            <select
+              value={
+                sessionPick === SESSION_PICK_NEW ||
+                openSessions.some((s) => s.sessionId === sessionPick)
+                  ? sessionPick
+                  : SESSION_PICK_NEW
+              }
+              disabled={
+                !goalSpaceConnected ||
+                !samplingBound ||
+                bindBusy ||
+                sessionsLoading ||
+                grow.active
+              }
+              onChange={(e) => void onSessionPickChange(e.target.value)}
+              title="选择已有 Session，或新建"
+            >
+              <option value={SESSION_PICK_NEW}>新建 Session</option>
+              {openSessions.map((s) => (
+                <option key={s.sessionId} value={s.sessionId}>
+                  {formatSessionOption(s)}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <p className="omc-muted omc-gs-sample-status">
-            {samplingBound ? `已绑定 ${spaceId}`
+            {samplingBound
+              ? `已绑定 ${spaceId}${
+                  sessionId
+                    ? ` · Session ${sessionId.slice(0, 8)}…`
+                    : ' · 待新建 Session'
+                }`
               : '选择 Space 即绑定'}
           </p>
 
@@ -1845,10 +2033,10 @@ export function GoalSpacePanel({
               onClick={() => void onGrowSpaceFromCases()}
             >
               {grow.active
-                ? grow.busy
-                  ? '生长中…'
-                  : `生长中（${grow.runStatus ?? '服务端'}）…`
-                : '基于用例采样'}
+                ? grow.paused
+                  ? '已暂停'
+                  : '采样中…'
+                : '生长当前稿'}
             </button>
             {grow.active ? (
               <>
@@ -1856,7 +2044,7 @@ export function GoalSpacePanel({
                   type="button"
                   className="omc-btn"
                   disabled={!grow.paused}
-                  title="继续生长"
+                  title="继续生长当前稿"
                   onClick={onResumeGrow}
                 >
                   继续
@@ -1865,7 +2053,7 @@ export function GoalSpacePanel({
                   type="button"
                   className="omc-btn"
                   disabled={grow.paused}
-                  title="暂停生长（保留 run，可继续）"
+                  title="暂停（保留作业，可继续）"
                   onClick={onPauseGrow}
                 >
                   暂停
@@ -1873,7 +2061,7 @@ export function GoalSpacePanel({
                 <button
                   type="button"
                   className="omc-btn"
-                  title="停止生长并取消 run"
+                  title="停止采样"
                   onClick={onStopGrow}
                 >
                   停止
@@ -1893,7 +2081,7 @@ export function GoalSpacePanel({
                   setAnnotateDraft(null);
                 }}
               >
-                采样草稿
+                当前稿
               </button>
               <button
                 type="button"
@@ -1905,7 +2093,7 @@ export function GoalSpacePanel({
                   setAnnotateDraft(null);
                 }}
               >
-                历史版本
+                历史稿
               </button>
             </div>
             {!draftMode ? (
@@ -1921,7 +2109,7 @@ export function GoalSpacePanel({
                   }}
                 >
                   {versions.length === 0 ? (
-                    <option value="">无已提交版本</option>
+                    <option value="">尚未发布历史稿</option>
                   ) : (
                     versions.map((v) => (
                       <option key={v.ref.version} value={v.ref.version}>
@@ -1946,10 +2134,10 @@ export function GoalSpacePanel({
                   !spaceId ||
                   !selectedVersion
                 }
-                title="克隆当前历史版本为可编辑草稿（会替换同 space 未提交草稿），连接真机截图与 cursor 锚定"
+                title="把所选历史稿克隆为当前稿（会替换同 Space 未发布的当前稿）"
                 onClick={() => void onCreateFromVersion()}
               >
-                基于此版本开启会话
+                恢复为当前稿
               </button>
             ) : (
               <>
@@ -1958,8 +2146,9 @@ export function GoalSpacePanel({
                   className="omc-btn"
                   disabled={busy || !goalSpaceConnected || !spaceId}
                   onClick={onCreate}
+                  title="打开或复用本 Space 的当前稿"
                 >
-                  开启采样会话
+                  打开当前稿
                 </button>
                 <button
                   type="button"
@@ -1983,7 +2172,7 @@ export function GoalSpacePanel({
                   disabled={busy || !sessionId || !sessionOpen}
                   onClick={() => void onSubmit()}
                 >
-                  提交版本
+                  发布为历史稿
                 </button>
               </>
             )}
