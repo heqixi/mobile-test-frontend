@@ -94,6 +94,17 @@ export type GoalSpaceSessionDto = {
     toKeyframeId: string;
     action: string;
   }>;
+  /** Session∪Run：当前/最近生长作业摘要 */
+  grow?: {
+    jobId: string;
+    status: string;
+    paused?: boolean;
+    mode?: string;
+    draftStats?: { groups: number; states: number; edges: number };
+    caseId?: string;
+    awaitingDevice?: boolean;
+    updatedAt: string;
+  } | null;
   submittedVersion?: string;
 };
 
@@ -180,6 +191,8 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
       displayName?: string;
       appPackage?: string;
       fromVersion?: string;
+      /** 强制新建，不复用已有 open（FE「新建 Session」） */
+      forceNew?: boolean;
       seedGroups?: Array<{
         id: string;
         label: string;
@@ -193,6 +206,17 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         '/api/goal-space/sessions',
         input,
       ),
+    /** 列出 open sessions；可按 spaceId 过滤 */
+    listOpenSessions: (spaceId?: string) => {
+      const q = spaceId
+        ? `?spaceId=${encodeURIComponent(spaceId)}`
+        : '';
+      return request<GoalSpaceSessionDto[]>(
+        baseUrl,
+        'GET',
+        `/api/goal-space/sessions${q}`,
+      );
+    },
     purgeAbandonedSessions: (spaceId?: string) => {
       const q = spaceId
         ? `?spaceId=${encodeURIComponent(spaceId)}`
@@ -548,6 +572,44 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         diagnostics?: { strategyUsed?: string; currentKeyframeId?: string };
       }>(baseUrl, 'POST', '/api/goal-space/retrieve', body),
 
+    /** Space 当前稿：优先 sessionId；未传则服务端取最近 run 关联的 session */
+    getWorking: (spaceId: string, opts?: { sessionId?: string }) => {
+      const q = opts?.sessionId
+        ? `?sessionId=${encodeURIComponent(opts.sessionId)}`
+        : '';
+      return request<{
+        session: GoalSpaceSessionDto & {
+          grow?: {
+            jobId: string;
+            status: string;
+            paused?: boolean;
+            mode?: string;
+            draftStats?: { groups: number; states: number; edges: number };
+            caseId?: string;
+            awaitingDevice?: boolean;
+            updatedAt?: string;
+          } | null;
+          states?: Array<{
+            id: string;
+            groupId: string;
+            label: string;
+            discriminators?: string[];
+          }>;
+          edges?: Array<{
+            id: string;
+            fromStateId: string;
+            toStateId: string;
+            action: string;
+          }>;
+          groups?: Array<{ id: string; label: string }>;
+        };
+        job: GoalSpaceBuilderRunDetailDto | null;
+      }>(
+        baseUrl,
+        'GET',
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/working${q}`,
+      );
+    },
     /** Space Builder：按用例库用例生长图（不是跑 agent 执行用例） */
     listBuilderRuns: (spaceId: string) =>
       request<
@@ -563,7 +625,7 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         'GET',
         `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs`,
       ),
-    createBuilderRun: (
+    createBuilderRun: async (
       spaceId: string,
       input: {
         mode?: 'llm' | 'device';
@@ -585,13 +647,19 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
           priority?: string;
         }>;
       },
-    ) =>
-      request<GoalSpaceBuilderRunDetailDto>(
+    ) => {
+      // 经 working/grow：生长写在当前稿上
+      const res = await request<{
+        session?: { sessionId?: string };
+        job?: GoalSpaceBuilderRunDetailDto;
+      } & GoalSpaceBuilderRunDetailDto>(
         baseUrl,
         'POST',
-        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs`,
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/working/grow`,
         input,
-      ),
+      );
+      return (res.job ?? res) as GoalSpaceBuilderRunDetailDto;
+    },
     getBuilderRun: (spaceId: string, runId: string) =>
       request<GoalSpaceBuilderRunDetailDto>(
         baseUrl,
@@ -720,27 +788,27 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/start`,
         { maxTicks },
       ),
-    cancelBuilderRun: (spaceId: string, runId: string) =>
-      request<GoalSpaceBuilderRunDetailDto>(
+    cancelBuilderRun: (spaceId: string, _runId: string) =>
+      request<{ session?: GoalSpaceSessionDto; job?: GoalSpaceBuilderRunDetailDto }>(
         baseUrl,
         'POST',
-        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/cancel`,
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/working/grow/stop`,
         {},
-      ),
-    pauseBuilderRun: (spaceId: string, runId: string) =>
-      request<GoalSpaceBuilderRunDetailDto>(
+      ).then((r) => (r.job ?? r) as GoalSpaceBuilderRunDetailDto),
+    pauseBuilderRun: (spaceId: string, _runId: string) =>
+      request<{ session?: GoalSpaceSessionDto; job?: GoalSpaceBuilderRunDetailDto }>(
         baseUrl,
         'POST',
-        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/pause`,
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/working/grow/pause`,
         {},
-      ),
-    resumeBuilderRun: (spaceId: string, runId: string) =>
-      request<GoalSpaceBuilderRunDetailDto>(
+      ).then((r) => (r.job ?? r) as GoalSpaceBuilderRunDetailDto),
+    resumeBuilderRun: (spaceId: string, _runId: string) =>
+      request<{ session?: GoalSpaceSessionDto; job?: GoalSpaceBuilderRunDetailDto }>(
         baseUrl,
         'POST',
-        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/builder/runs/${encodeURIComponent(runId)}/resume`,
+        `/api/goal-space/spaces/${encodeURIComponent(spaceId)}/working/grow/resume`,
         {},
-      ),
+      ).then((r) => (r.job ?? r) as GoalSpaceBuilderRunDetailDto),
   };
 }
 
@@ -761,7 +829,9 @@ export type GoalSpaceBuilderEnvelopeDto = {
 
 export type GoalSpaceBuilderSseSnapshot = {
   status?: string;
+  paused?: boolean;
   awaitingDevice?: boolean;
+  deviceWorker?: boolean;
   pendingDevice?: {
     planId?: string;
     kind?: string;
@@ -847,6 +917,10 @@ export type GoalSpaceBuilderRunDto = {
     producedAt: string;
   };
   awaitingDevice?: boolean;
+  /** 后端 DeviceSettleWorker 接管真机时为 true；客户端勿再本地 act+report */
+  deviceWorker?: boolean;
+  /** 服务端 Orchestrator 暂停（保留 run，可 resume） */
+  paused?: boolean;
   pendingDevice?: {
     planId: string;
     kind: string;
