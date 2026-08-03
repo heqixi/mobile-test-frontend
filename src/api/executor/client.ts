@@ -125,4 +125,33 @@ export const executorClient = {
       method: 'POST',
       body: JSON.stringify(reason ? { reason } : {}),
     }).catch(() => ({ aborted: false as boolean })),
+
+  /**
+   * 最近 freeform 活动（CLI `device act` / grow walk 共用）。
+   * `since` 为 ISO 时间，只返回之后的条目。
+   */
+  listActivity: (since?: string) => {
+    const qs = since ? `?since=${encodeURIComponent(since)}` : '';
+    return executor<{
+      items: Array<{
+        id: string;
+        at: string;
+        prompt: string;
+        ok: boolean;
+        durationMs?: number;
+        error?: string;
+      }>;
+      latestAt: string | null;
+    }>(`/activity${qs}`).catch(() => ({
+      items: [] as Array<{
+        id: string;
+        at: string;
+        prompt: string;
+        ok: boolean;
+        durationMs?: number;
+        error?: string;
+      }>,
+      latestAt: null as string | null,
+    }));
+  },
 };
