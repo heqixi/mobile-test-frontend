@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import type { GraphKeyframeNodeData } from './useGraphProjection';
@@ -13,6 +13,59 @@ function roleClass(roles: GraphKeyframeNodeData['roles']): string {
   return 'default';
 }
 
+/**
+ * 经 fetch→blob 展示截图，避免跨端口 <img> 直链偶发裂图（:4101 UI → :4104 API）。
+ */
+function useScreenshotDisplaySrc(url: string | null | undefined): {
+  src: string | null;
+  failed: boolean;
+} {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const target = url?.trim() || '';
+    if (!target) {
+      setSrc(null);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setFailed(false);
+    setSrc(null);
+
+    void (async () => {
+      try {
+        const res = await fetch(target);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (!blob.type.startsWith('image/') && blob.size < 32) {
+          throw new Error('not an image');
+        }
+        objectUrl = URL.createObjectURL(blob);
+        if (cancelled) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        setSrc(objectUrl);
+      } catch {
+        if (!cancelled) {
+          // 回退直链；仍失败则 onError 标记
+          setSrc(target);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+
+  return { src, failed };
+}
+
 function KeyframeNodeInner(props: NodeProps) {
   const data = props.data as GraphKeyframeNodeData;
   const role = roleClass(data.roles);
@@ -24,6 +77,16 @@ function KeyframeNodeInner(props: NodeProps) {
   const pinned = Boolean(data.pinned);
   const canEdit = Boolean(data.onCaptureKeyframe || data.onUploadKeyframe);
   const stateKey = data.stateId ?? data.keyframeId;
+  const { src: displaySrc, failed: shotFailed } = useScreenshotDisplaySrc(
+    data.screenshotUrl,
+  );
+  const [imgBroken, setImgBroken] = useState(false);
+  const showShot = Boolean(displaySrc) && !shotFailed && !imgBroken;
+
+  useEffect(() => {
+    setImgBroken(false);
+    setShotAspect(null);
+  }, [displaySrc]);
 
   const runBusy = async (fn: () => void | Promise<void>) => {
     if (busy) return;
@@ -66,12 +129,12 @@ function KeyframeNodeInner(props: NodeProps) {
       <div
         className="omc-gs-node-shot"
         style={
-          shotAspect != null && data.screenshotUrl
+          shotAspect != null && showShot
             ? { aspectRatio: String(shotAspect) }
             : undefined
         }
       >
-        {data.screenshotUrl ? (
+        {showShot ? (
           <button
             type="button"
             className="omc-gs-node-shot-hit"
@@ -84,13 +147,14 @@ function KeyframeNodeInner(props: NodeProps) {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <img
-              src={data.screenshotUrl}
+              src={displaySrc!}
               alt={data.screenName}
               draggable={false}
               onLoad={(e) => {
                 const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
                 if (w > 0 && h > 0) setShotAspect(w / h);
               }}
+              onError={() => setImgBroken(true)}
             />
           </button>
         ) : (
@@ -111,10 +175,24 @@ function KeyframeNodeInner(props: NodeProps) {
                 stroke="currentColor"
                 strokeWidth="2"
               />
-              <rect x="12" y="10" width="24" height="36" rx="2" fill="currentColor" opacity="0.2" />
+              <rect
+                x="12"
+                y="10"
+                width="24"
+                height="36"
+                rx="2"
+                fill="currentColor"
+                opacity="0.2"
+              />
               <circle cx="24" cy="54" r="2.5" fill="currentColor" opacity="0.45" />
             </svg>
-            <span>{data.logicOnly ? '暂无 Keyframe' : '无截图'}</span>
+            <span>
+              {data.screenshotUrl
+                ? '截图加载失败'
+                : data.logicOnly
+                  ? '暂无 Keyframe'
+                  : '无截图'}
+            </span>
           </div>
         )}
         {canEdit && (
@@ -206,7 +284,8 @@ function KeyframeNodeInner(props: NodeProps) {
       </div>
       <Handle type="source" position={Position.Right} className="omc-gs-handle" />
       {lightbox &&
-        data.screenshotUrl &&
+        showShot &&
+        displaySrc &&
         createPortal(
           <div
             className="omc-gs-lightbox"
@@ -217,21 +296,11 @@ function KeyframeNodeInner(props: NodeProps) {
               if (e.key === 'Escape') setLightbox(false);
             }}
           >
-            <button
-              type="button"
-              className="omc-gs-lightbox-close"
-              aria-label="关闭预览"
-              onClick={() => setLightbox(false)}
-            >
-              ×
-            </button>
             <img
-              src={data.screenshotUrl}
+              src={displaySrc}
               alt={data.screenName}
-              className="omc-gs-lightbox-img"
               onClick={(e) => e.stopPropagation()}
             />
-            <p className="omc-gs-lightbox-caption">{data.screenName}</p>
           </div>,
           document.body,
         )}
