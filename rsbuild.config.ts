@@ -82,6 +82,13 @@ export default defineConfig({
   server: {
     port: Number(process.env.CONSOLE_UI_PORT ?? 4101),
     open: true,
+    proxy: {
+      // 关键帧 <img>/fetch 同源回退；主客户端仍直连 PUBLIC_GOAL_SPACE_URL / :4104
+      '/api/goal-space': {
+        target: process.env.PUBLIC_GOAL_SPACE_URL ?? 'http://127.0.0.1:4104',
+        changeOrigin: true,
+      },
+    },
   },
   tools: {
     rspack: (config) => {
