@@ -1,5 +1,7 @@
 /**
  * DeviceVerifyPort 适配：Playground act / executor freeform + 截图。
+ * @deprecated 产品路径见 v3 §4.4.2：后端 DeviceSettleWorker；
+ * FE 在 `deviceWorker: true` 时不再调用本模块。仅 `GOAL_SPACE_DEVICE_WORKER=0` 兼容保留。
  */
 
 import type {
@@ -42,16 +44,6 @@ export function createPlaygroundDeviceVerify(
       const liveBefore = await captureLiveScreen();
 
       if (!commands.length) {
-        if (kind === 'explore') {
-          return {
-            observation: {
-              result: 'device_error',
-              evidence: 'explore missing midsceneCommands',
-            },
-            liveScreen: liveBefore,
-          };
-        }
-        // extend/merge observe-only
         return {
           observation: {
             result: liveBefore?.screenshotBase64 ? 'path_ok' : 'device_error',
@@ -64,16 +56,13 @@ export function createPlaygroundDeviceVerify(
         };
       }
 
-      const prompt = commands.join('\n');
-      const maxActions = Math.min(6, commands.length + 2);
       try {
-        // 原子命令：逐条 aiAct（每条 maxActions=1），避免把多步糊成一条长 prompt
         const failures: string[] = [];
         for (const cmd of commands) {
           const fr = deps.runPlaygroundAct
             ? await deps.runPlaygroundAct(cmd, {
                 maxActions: 1,
-                actionKind: kind === 'explore' ? 'explore' : 'verify',
+                actionKind: 'walk',
               })
             : await deps.freeformExecute(cmd, { maxActions: 1 });
           if (!fr.ok) {

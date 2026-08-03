@@ -215,7 +215,9 @@ export async function runSpaceGrow(
         if (snap.caseId) onCaseChange?.(snap.caseId);
         if (snap.draftStats) {
           onStatus?.(
-            `生长中… ${snap.status ?? 'running'} · S=${snap.draftStats.states} E=${snap.draftStats.edges}`,
+            isPaused()
+              ? `已暂停 · ${snap.status ?? 'running'} · S=${snap.draftStats.states} E=${snap.draftStats.edges}`
+              : `生长中… ${snap.status ?? 'running'} · S=${snap.draftStats.states} E=${snap.draftStats.edges}`,
           );
         }
       },
@@ -260,24 +262,41 @@ export async function runSpaceGrow(
         Boolean(pending);
 
       if (awaiting && pending) {
-        const kind = (pending.kind ?? 'extend') as
-          | 'explore'
-          | 'extend'
-          | 'merge';
+        // 暂停中：不发真机、不 report（否则会继续推进服务端）
+        if (isPaused()) {
+          onStatus?.('已暂停（可继续）· 等待真机验证');
+          await new Promise((r) => setTimeout(r, 200));
+          continue;
+        }
+
         const cmds = pending.commands ?? [];
         onChat?.({
           role: 'system',
-          eventType:
-            kind === 'explore' ? 'space_builder.explore' : 'space_builder.verify',
-          text: `${kind}：${cmds.join(' → ') || '(观察屏，无 midscene)'}`,
+          eventType: 'space_builder.walk',
+          text: `walk：${cmds.join(' → ') || '(观察屏，无 midscene)'}`,
         });
 
+        // §4.4.2：后端 DeviceSettleWorker 接管时只跟 SSE/轮询，勿本地 act+report
+        if (finished.deviceWorker === true) {
+          onStatus?.(
+            `后端 settle 中… ${cmds.join(' → ') || 'observe'} · S=${finished.draftStats?.states ?? 0} E=${finished.draftStats?.edges ?? 0}`,
+          );
+          await new Promise((r) => setTimeout(r, 200));
+          continue;
+        }
+
+        const kind = 'walk' as const;
         const verified = await device.execute({
           kind,
           commands: cmds,
-          observeOnly: cmds.length === 0 && kind !== 'explore',
+          observeOnly: cmds.length === 0,
           committedDelta: finished.episode?.pendingProposal?.delta,
         });
+
+        // 真机执行中用户点了暂停：仍需回传本步结果，但服务端 pause 会拦住后续 pump
+        if (isPaused()) {
+          onStatus?.('已暂停 · 回传本步真机结果后停下');
+        }
 
         latestPending = undefined;
         latestAwaiting = false;
@@ -298,7 +317,9 @@ export async function runSpaceGrow(
           onCaseChange?.(runningCaseId);
         }
         onStatus?.(
-          `生长中${isPaused() ? '（已暂停）' : ''}… case=${runningCaseId ?? '—'} · ${reported.episode?.status ?? reported.status} · Q=${reported.queueRemaining ?? 0} · S=${reported.draftStats?.states ?? 0} E=${reported.draftStats?.edges ?? 0}`,
+          isPaused()
+            ? `已暂停… case=${runningCaseId ?? '—'} · ${reported.episode?.status ?? reported.status} · Q=${reported.queueRemaining ?? 0} · S=${reported.draftStats?.states ?? 0} E=${reported.draftStats?.edges ?? 0}`
+            : `生长中… case=${runningCaseId ?? '—'} · ${reported.episode?.status ?? reported.status} · Q=${reported.queueRemaining ?? 0} · S=${reported.draftStats?.states ?? 0} E=${reported.draftStats?.edges ?? 0}`,
         );
         finished = reported;
         continue;

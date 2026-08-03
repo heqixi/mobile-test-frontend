@@ -1,15 +1,14 @@
 /**
- * 真机验证端口：midscene → SampleVerifyObservation（无 UI / 无 draft）。
+ * 真机验证端口：midscene → SampleVerifyObservation（V3：kind=walk）
  */
 
-export type DeviceVerifyKind = 'explore' | 'extend' | 'merge';
+export type DeviceVerifyKind = 'walk';
 
 export type DeviceVerifyRequest = {
   kind: DeviceVerifyKind;
   commands: string[];
-  /** 无命令时仅截图观察（extend/merge） */
+  /** 无命令时仅截图观察 */
   observeOnly?: boolean;
-  /** observe-only 时回传给后端的 delta */
   committedDelta?: unknown;
 };
 
@@ -27,7 +26,6 @@ export type DeviceVerifyResult = {
 
 export type DeviceVerifyPort = {
   execute: (req: DeviceVerifyRequest) => Promise<DeviceVerifyResult>;
-  /** 当前屏截图（propose Obs） */
   captureLiveScreen: () => Promise<
     { screenshotBase64: string; capturedAt: string } | undefined
   >;
