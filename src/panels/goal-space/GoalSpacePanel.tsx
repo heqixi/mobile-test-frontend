@@ -14,7 +14,7 @@ import {
   createPlaygroundDeviceVerify,
   useSpaceGrow,
 } from '../../goal-space/grow';
-import { KeyframeAnnotateDrawer } from './KeyframeAnnotateDrawer';
+import { KeyframeAnnotateDrawer, type AddEdgeInput } from './KeyframeAnnotateDrawer';
 import { LiveMatchStatusBar } from './LiveMatchStatusBar';
 import { SpaceGraphPreview } from './SpaceGraphPreview';
 import {
@@ -133,6 +133,7 @@ export function GoalSpacePanel({
   const [annotateError, setAnnotateError] = useState<string | null>(null);
   const [annotateSaveHint, setAnnotateSaveHint] = useState<string | null>(null);
   const [addingChild, setAddingChild] = useState(false);
+  const [addingEdge, setAddingEdge] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [pinnedKeyframeId, setPinnedKeyframeId] = useState<string | null>(null);
@@ -1409,6 +1410,7 @@ export function GoalSpacePanel({
       setAnnotateError(null);
       try {
         if (logicEditMode) {
+          // 逻辑图侧栏已用 onAddLogicEdge；此处保留兜底
           const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const groupId =
@@ -1692,6 +1694,117 @@ export function GoalSpacePanel({
         );
     },
     [canEditLogic, grow],
+  );
+
+  const onAddLogicEdge = useCallback(
+    async (input: AddEdgeInput) => {
+      if (!canEditLogic || !selectedId) return;
+      const action = input.edgeAction.trim() || '未命名动作';
+      const groupId =
+        annotateDraft?.groupId?.trim() ||
+        selectedLogicState?.groupId ||
+        'g_default';
+
+      setAddingEdge(true);
+      setAnnotateError(null);
+      try {
+        if (input.mode === 'existing') {
+          const otherId = input.otherStateId?.trim();
+          if (!otherId || otherId === selectedId) {
+            setAnnotateError('请选择对端 State');
+            return;
+          }
+          const fromStateId = input.direction === 'in' ? otherId : selectedId;
+          const toStateId = input.direction === 'in' ? selectedId : otherId;
+          let duplicated = false;
+          await grow.patchDraft((prev) => {
+            if (
+              prev.edges.some(
+                (e) =>
+                  e.fromStateId === fromStateId && e.toStateId === toStateId,
+              )
+            ) {
+              duplicated = true;
+              return prev;
+            }
+            const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            return {
+              ...prev,
+              edges: [
+                ...prev.edges,
+                {
+                  id: edgeId,
+                  fromStateId,
+                  toStateId,
+                  action,
+                },
+              ],
+            };
+          });
+          if (duplicated) {
+            setAnnotateError('已存在相同方向的边');
+            return;
+          }
+          setAnnotateSaveHint(
+            input.direction === 'in' ? '已添加入边' : '已添加出边',
+          );
+          return;
+        }
+
+        const label = input.newStateLabel?.trim();
+        if (!label) {
+          setAnnotateError('请填写新 State 标签');
+          return;
+        }
+        const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const fromStateId = input.direction === 'in' ? newId : selectedId;
+        const toStateId = input.direction === 'in' ? selectedId : newId;
+
+        await grow.patchDraft((prev) => ({
+          ...prev,
+          groups: prev.groups.some((g) => g.id === groupId)
+            ? prev.groups
+            : [...prev.groups, { id: groupId, label: groupId }],
+          states: [
+            ...prev.states,
+            {
+              id: newId,
+              groupId,
+              label,
+              discriminators: [],
+            },
+          ],
+          edges: [
+            ...prev.edges,
+            {
+              id: edgeId,
+              fromStateId,
+              toStateId,
+              action,
+            },
+          ],
+        }));
+        openAnnotate(newId);
+        setAnnotateSaveHint(
+          input.direction === 'in'
+            ? '已新建源 State 并入边'
+            : '已新建目标 State 并出边',
+        );
+      } catch (e) {
+        setAnnotateError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setAddingEdge(false);
+      }
+    },
+    [
+      canEditLogic,
+      selectedId,
+      annotateDraft?.groupId,
+      selectedLogicState?.groupId,
+      grow,
+      openAnnotate,
+    ],
   );
 
   /** 置顶临时空 Space + 服务端已有 Space */
@@ -2475,14 +2588,26 @@ export function GoalSpacePanel({
           }
           onAddChild={
             logicEditMode
-              ? canEditLogic
-                ? (input) => void onAddChild(input)
-                : undefined
+              ? undefined
               : sessionOpen
                 ? (input) => void onAddChild(input)
                 : undefined
           }
           addingChild={addingChild}
+          stateOptions={
+            logicEditMode
+              ? (grow.viewModel?.states ?? []).map((s) => ({
+                  id: s.id,
+                  label: s.label || s.id.slice(0, 8),
+                }))
+              : undefined
+          }
+          onAddEdge={
+            logicEditMode && canEditLogic
+              ? (input) => void onAddLogicEdge(input)
+              : undefined
+          }
+          addingEdge={addingEdge}
         />
         <SpaceGraphPreview
           growViewModel={grow.viewModel}

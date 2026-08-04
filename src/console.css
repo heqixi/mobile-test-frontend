@@ -3698,6 +3698,42 @@ button.omc-library-session-badge-reset:disabled {
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
 }
 
+.omc-gs-edge-add {
+  margin: 6px 0 12px;
+  padding: 8px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.omc-gs-edge-add-head {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.omc-gs-edge-add-modes {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.omc-gs-edge-add-modes .omc-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  background: #fff;
+  color: #64748b;
+  border: 1px solid #cbd5e1;
+}
+
+.omc-gs-edge-add-modes .omc-btn[data-active='true'] {
+  background: #e2e8f0;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+
 .omc-gs-autosave-hint {
   font-size: 11px;
   color: #64748b;

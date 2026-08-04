@@ -1,5 +1,5 @@
 import type { KeyframeNoteDto } from '../../api/goal-space/client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 type Inbound = {
   transitionId: string;
@@ -13,6 +13,14 @@ type Outbound = {
   toId: string;
   action: string;
   toName: string;
+};
+
+export type AddEdgeInput = {
+  direction: 'in' | 'out';
+  mode: 'existing' | 'new';
+  otherStateId?: string;
+  newStateLabel?: string;
+  edgeAction: string;
 };
 
 export type SampleFormProps = {
@@ -81,12 +89,19 @@ export type KeyframeAnnotateDrawerProps = {
   deleting?: boolean;
   onJumpTo: (keyframeId: string) => void;
   onSetAsFrom?: (keyframeId: string) => void;
-  /** 新增子节点（可无截图）+ 出边 */
+  /**
+   * 关键帧采样：新增子节点 + 出边。
+   * 逻辑图请用 onAddEdge（入/出边分区）。
+   */
   onAddChild?: (input: {
     screenName: string;
     edgeAction: string;
   }) => void | Promise<void>;
   addingChild?: boolean;
+  /** 逻辑图：入/出边添加（连已有或新建 State） */
+  stateOptions?: Array<{ id: string; label: string }>;
+  onAddEdge?: (input: AddEdgeInput) => void | Promise<void>;
+  addingEdge?: boolean;
 };
 
 const NOTE_KINDS = ['caption', 'hint', 'risk', 'alias', 'other'] as const;
@@ -169,6 +184,131 @@ function SampleFormSection(props: SampleFormProps) {
   );
 }
 
+function EdgeAddForm(props: {
+  direction: 'in' | 'out';
+  currentId: string;
+  stateOptions: Array<{ id: string; label: string }>;
+  busy?: boolean;
+  onAdd: (input: AddEdgeInput) => void | Promise<void>;
+}) {
+  const [mode, setMode] = useState<'existing' | 'new'>('new');
+  const [otherStateId, setOtherStateId] = useState('');
+  const [newStateLabel, setNewStateLabel] = useState('');
+  const [edgeAction, setEdgeAction] = useState('');
+
+  useEffect(() => {
+    setMode('new');
+    setOtherStateId('');
+    setNewStateLabel('');
+    setEdgeAction('');
+  }, [props.currentId, props.direction]);
+
+  const others = useMemo(
+    () => props.stateOptions.filter((s) => s.id !== props.currentId),
+    [props.stateOptions, props.currentId],
+  );
+
+  const canSubmit =
+    mode === 'new'
+      ? Boolean(newStateLabel.trim())
+      : Boolean(otherStateId);
+
+  const title =
+    props.direction === 'in' ? '添加入边' : '添加出边';
+  const otherLabel =
+    props.direction === 'in' ? '源 State' : '目标 State';
+
+  return (
+    <div className="omc-gs-edge-add">
+      <div className="omc-gs-edge-add-head">{title}</div>
+      <div className="omc-gs-edge-add-modes" role="group" aria-label={title}>
+        <button
+          type="button"
+          className="omc-btn"
+          data-active={mode === 'new'}
+          disabled={props.busy}
+          onClick={() => setMode('new')}
+        >
+          新建 State
+        </button>
+        <button
+          type="button"
+          className="omc-btn"
+          data-active={mode === 'existing'}
+          disabled={props.busy}
+          onClick={() => setMode('existing')}
+        >
+          连已有
+        </button>
+      </div>
+      {mode === 'new' ? (
+        <label className="omc-gs-field">
+          新 State 标签
+          <input
+            value={newStateLabel}
+            onChange={(e) => setNewStateLabel(e.target.value)}
+            placeholder={
+              props.direction === 'in' ? '如：上一屏' : '如：AI 对话输入态'
+            }
+            disabled={props.busy}
+          />
+        </label>
+      ) : (
+        <label className="omc-gs-field">
+          {otherLabel}
+          <select
+            value={otherStateId}
+            onChange={(e) => setOtherStateId(e.target.value)}
+            disabled={props.busy || others.length === 0}
+          >
+            <option value="">
+              {others.length === 0 ? '（无其它 State）' : '选择…'}
+            </option>
+            {others.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label || s.id.slice(0, 8)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="omc-gs-field">
+        转移动作
+        <input
+          value={edgeAction}
+          onChange={(e) => setEdgeAction(e.target.value)}
+          placeholder="如：点击设置"
+          disabled={props.busy}
+        />
+      </label>
+      <button
+        type="button"
+        className="omc-btn"
+        disabled={props.busy || !canSubmit}
+        onClick={() => {
+          if (!canSubmit) return;
+          void Promise.resolve(
+            props.onAdd({
+              direction: props.direction,
+              mode,
+              otherStateId: mode === 'existing' ? otherStateId : undefined,
+              newStateLabel:
+                mode === 'new' ? newStateLabel.trim() : undefined,
+              edgeAction: edgeAction.trim(),
+            }),
+          ).then(() => {
+            setOtherStateId('');
+            setNewStateLabel('');
+            setEdgeAction('');
+          });
+        }}
+      >
+        {props.busy ? '添加中…' : '添加'}
+      </button>
+    </div>
+  );
+}
+
 export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
   const [childScreenName, setChildScreenName] = useState('');
   const [childEdgeAction, setChildEdgeAction] = useState('');
@@ -186,6 +326,11 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
   const readOnly = Boolean(props.readOnly);
   const logicMode = Boolean(props.logicMode);
   const showSample = Boolean(props.sampleForm) && !readOnly && !logicMode;
+  const showLogicEdgeAdd =
+    logicMode && !readOnly && Boolean(props.onAddEdge);
+  /** 关键帧模式仍用顶部「添加子节点」；逻辑图改走入/出边表单 */
+  const showKeyframeChildAdd =
+    !logicMode && !readOnly && Boolean(props.onAddChild);
 
   // 默认收缩；仅选中图中节点时展开
   if (!expanded || !kf) {
@@ -323,75 +468,77 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
       </label>
 
       {!logicMode ? (
-      <section className="omc-gs-notes">
-        <div className="omc-gs-notes-head">
-          <h5>备注词条</h5>
-          {!readOnly && (
-            <button
-              type="button"
-              className="omc-btn link"
-              onClick={() => props.onAddNote()}
-            >
-              + 添加
-            </button>
-          )}
-        </div>
-        {(kf.notes ?? []).length === 0 ? (
-          <p className="omc-muted">暂无词条</p>
-        ) : (
-          <ul className="omc-gs-notes-list">
-            {(kf.notes ?? []).map((n) => (
-              <li key={n.noteId} className="omc-gs-note-item">
-                <div className="omc-gs-note-item-top">
-                  <select
-                    value={n.kind}
+        <section className="omc-gs-notes">
+          <div className="omc-gs-notes-head">
+            <h5>备注词条</h5>
+            {!readOnly && (
+              <button
+                type="button"
+                className="omc-btn link"
+                onClick={() => props.onAddNote()}
+              >
+                + 添加
+              </button>
+            )}
+          </div>
+          {(kf.notes ?? []).length === 0 ? (
+            <p className="omc-muted">暂无词条</p>
+          ) : (
+            <ul className="omc-gs-notes-list">
+              {(kf.notes ?? []).map((n) => (
+                <li key={n.noteId} className="omc-gs-note-item">
+                  <div className="omc-gs-note-item-top">
+                    <select
+                      value={n.kind}
+                      disabled={readOnly}
+                      onChange={(e) =>
+                        props.onChangeNote(n.noteId, { kind: e.target.value })
+                      }
+                    >
+                      {NOTE_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="omc-muted omc-gs-note-source">
+                      {n.source}
+                    </span>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="omc-btn link omc-gs-note-del"
+                        title="删除词条"
+                        onClick={() => props.onRemoveNote(n.noteId)}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={n.body}
                     disabled={readOnly}
                     onChange={(e) =>
-                      props.onChangeNote(n.noteId, { kind: e.target.value })
+                      props.onChangeNote(n.noteId, { body: e.target.value })
                     }
-                  >
-                    {NOTE_KINDS.map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="omc-muted omc-gs-note-source">{n.source}</span>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      className="omc-btn link omc-gs-note-del"
-                      title="删除词条"
-                      onClick={() => props.onRemoveNote(n.noteId)}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-                <textarea
-                  rows={2}
-                  value={n.body}
-                  disabled={readOnly}
-                  onChange={(e) =>
-                    props.onChangeNote(n.noteId, { body: e.target.value })
-                  }
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       ) : null}
 
-      {!readOnly && props.onAddChild && (
+      {showKeyframeChildAdd && (
         <section className="omc-gs-drawer-child">
-          <h5>{logicMode ? '新增子 State / 边' : '新增子节点 / 边'}</h5>
+          <h5>新增子节点 / 边</h5>
           <label className="omc-gs-field">
-            {logicMode ? '子 State 标签' : '子节点名称'}
+            子节点名称
             <input
               value={childScreenName}
               onChange={(e) => setChildScreenName(e.target.value)}
-              placeholder={logicMode ? '如：AI 对话输入态' : '可无截图，如：设置页'}
+              placeholder="可无截图，如：设置页"
             />
           </label>
           <label className="omc-gs-field">
@@ -422,11 +569,7 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
               });
             }}
           >
-            {props.addingChild
-              ? '添加中…'
-              : logicMode
-                ? '添加子 State'
-                : '添加子节点'}
+            {props.addingChild ? '添加中…' : '添加子节点'}
           </button>
         </section>
       )}
@@ -522,6 +665,16 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
             ))}
           </ul>
         )}
+        {showLogicEdgeAdd && props.onAddEdge ? (
+          <EdgeAddForm
+            direction="in"
+            currentId={kf.keyframeId}
+            stateOptions={props.stateOptions ?? []}
+            busy={props.addingEdge || props.saving}
+            onAdd={props.onAddEdge}
+          />
+        ) : null}
+
         <h5>出边</h5>
         {props.outbound.length === 0 ? (
           <p className="omc-muted">无</p>
@@ -563,6 +716,15 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
             ))}
           </ul>
         )}
+        {showLogicEdgeAdd && props.onAddEdge ? (
+          <EdgeAddForm
+            direction="out"
+            currentId={kf.keyframeId}
+            stateOptions={props.stateOptions ?? []}
+            busy={props.addingEdge || props.saving}
+            onAdd={props.onAddEdge}
+          />
+        ) : null}
       </section>
       <p className="omc-muted omc-gs-drawer-id">{kf.keyframeId}</p>
     </aside>
