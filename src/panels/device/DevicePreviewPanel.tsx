@@ -9,10 +9,12 @@ interface Props {
   executorOk: boolean | null;
   deviceId?: string | null;
   pausePolling?: boolean;
+  /** 左列上半：紧凑预览（压缩标题/状态行） */
+  compact?: boolean;
 }
 
 /**
- * 左列：Scrcpy / ADB 截图设备预览。
+ * 设备预览：Scrcpy / ADB 截图。
  */
 export function DevicePreviewPanel({
   scrcpyOk,
@@ -21,6 +23,7 @@ export function DevicePreviewPanel({
   executorOk,
   deviceId,
   pausePolling = false,
+  compact = false,
 }: Props) {
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
@@ -62,16 +65,21 @@ export function DevicePreviewPanel({
   }, [useAdbFallback, pausePolling, refreshScreenshot]);
 
   return (
-    <aside className="omc-preview">
-      <h2>设备预览</h2>
+    <aside className={`omc-preview${compact ? ' omc-preview-compact' : ''}`}>
+      <h2>{compact ? '真机' : '设备预览'}</h2>
       <div className="omc-preview-status">
         <span className="omc-playground-status" data-ok={scrcpyOk === true}>
           Scrcpy: {scrcpyOk === null ? '…' : scrcpyOk ? '实时流' : '未连接'}
         </span>
-        <span className="omc-playground-status" data-ok={playgroundOk === true}>
-          Playground:{' '}
-          {playgroundOk === null ? '…' : playgroundOk ? '对话就绪' : '未连接'}
-        </span>
+        {!compact ? (
+          <span
+            className="omc-playground-status"
+            data-ok={playgroundOk === true}
+          >
+            Playground:{' '}
+            {playgroundOk === null ? '…' : playgroundOk ? '对话就绪' : '未连接'}
+          </span>
+        ) : null}
         <span className="omc-executor-status" data-ok={executorOk}>
           Executor:{' '}
           {executorOk === null ? '…' : executorOk ? '已连接' : '未连接'}

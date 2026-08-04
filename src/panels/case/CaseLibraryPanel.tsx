@@ -92,11 +92,21 @@ type Props = {
   }>;
   selectedGoalSpaceIds: string[];
   activeGoalSpaceId: string | null;
+  goalSpaceSessions?: Array<{
+    sessionId: string;
+    spaceId: string;
+    status: string;
+    displayName?: string;
+    updatedAt?: string;
+  }>;
+  activeGoalSpaceSessionId?: string | null;
   onConnectGoalSpace: () => void;
   onDisconnectGoalSpace: () => void;
   onRefreshGoalSpaces: () => void;
   onToggleGoalSpaceId: (spaceId: string) => void;
   onSetActiveGoalSpaceId: (spaceId: string) => void;
+  onSetActiveGoalSpaceSessionId?: (sessionId: string | null) => void;
+  onRefreshGoalSpaceSessions?: () => void;
   list: ConnectedCaseSummaryDto[];
   selectedId: string | null;
   outline: ConnectedCaseOutlineDto | null;
@@ -203,6 +213,12 @@ export function CaseLibraryPanel(props: Props) {
     return map;
   }, [activeSession]);
   const sessionPaused = activeSession?.status === 'paused';
+  /** 本端驱动 或 CLI/远端 Session 处于 running 时，面板显示运行中 */
+  const sessionRemoteRunning =
+    activeSession?.status === 'running' &&
+    props.librarySequentialRunning !== true;
+  const isRunLive =
+    props.librarySequentialRunning === true || sessionRemoteRunning;
   const selectedInSession =
     !!props.selectedId &&
     !!activeSession?.cases.some((c) => c.caseId === props.selectedId);
@@ -215,9 +231,7 @@ export function CaseLibraryPanel(props: Props) {
     });
   const canResumeSession =
     !!activeSession &&
-    (sessionPaused ||
-      (activeSession.status === 'running' &&
-        props.librarySequentialRunning !== true)) &&
+    (sessionPaused || sessionRemoteRunning) &&
     (hasRunnableCase || selectedInSession);
   const canTerminateSession =
     !!activeSession &&
@@ -669,6 +683,49 @@ export function CaseLibraryPanel(props: Props) {
             )}
           </div>
         )}
+        {props.goalSpaceConnected && props.activeGoalSpaceId ? (
+          <div className="omc-gs-bind-target-panel">
+            <label className="omc-field omc-gs-bind-target-field">
+              <span>Space Session（CaptureSession 稿）</span>
+              <select
+                value={props.activeGoalSpaceSessionId ?? ''}
+                disabled={
+                  busy ||
+                  props.goalSpaceBusy ||
+                  !(props.goalSpaceSessions?.length)
+                }
+                onChange={(e) => {
+                  const v = e.target.value.trim();
+                  props.onSetActiveGoalSpaceSessionId?.(v || null);
+                }}
+                title="Agent 跑用例时优先注入该 session 稿图"
+              >
+                <option value="">
+                  {props.goalSpaceSessions?.length
+                    ? '不绑定 session（仅 published retrieve）'
+                    : '暂无 open session'}
+                </option>
+                {(props.goalSpaceSessions ?? []).map((s) => (
+                  <option key={s.sessionId} value={s.sessionId}>
+                    {(s.displayName || s.spaceId).slice(0, 24)} ·{' '}
+                    {s.sessionId.slice(0, 8)}… · {s.status}
+                    {s.updatedAt
+                      ? ` · ${new Date(s.updatedAt).toLocaleString()}`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={busy || props.goalSpaceBusy}
+              onClick={() => void props.onRefreshGoalSpaceSessions?.()}
+            >
+              刷新 sessions
+            </button>
+          </div>
+        ) : null}
       </header>
 
       {connected && (
@@ -753,7 +810,7 @@ export function CaseLibraryPanel(props: Props) {
                       className="omc-btn primary omc-library-run-all-btn"
                       disabled={
                         busy ||
-                        props.librarySequentialRunning ||
+                        isRunLive ||
                         targetCount === 0
                       }
                       title={
@@ -766,14 +823,18 @@ export function CaseLibraryPanel(props: Props) {
                       }
                     >
                       <PlayCircleOutlined />
-                      {props.librarySequentialRunning ? '运行中…' : '开始'}
+                      {isRunLive
+                        ? sessionRemoteRunning
+                          ? 'CLI/远端运行中…'
+                          : '运行中…'
+                        : '开始'}
                     </button>
-                    {props.librarySequentialRunning &&
+                    {isRunLive &&
                       props.onPauseLibraryRunSession && (
                         <button
                           type="button"
                           className="omc-btn"
-                          disabled={busy && !props.librarySequentialRunning}
+                          disabled={busy && !isRunLive}
                           title="暂停：停止当前 Agent，从下一未跑 case 继续"
                           onClick={() =>
                             void props.onPauseLibraryRunSession?.()
@@ -783,7 +844,7 @@ export function CaseLibraryPanel(props: Props) {
                         </button>
                       )}
                     {canResumeSession &&
-                      !props.librarySequentialRunning &&
+                      !isRunLive &&
                       props.onResumeLibraryRunSession && (
                         <button
                           type="button"
@@ -824,7 +885,7 @@ export function CaseLibraryPanel(props: Props) {
                     <span className="omc-muted">Session</span>
                     <select
                       value={activeSession?.sessionId ?? ''}
-                      disabled={busy && props.librarySequentialRunning}
+                      disabled={busy && isRunLive}
                       onChange={(e) => {
                         const id = e.target.value;
                         void props.onSelectLibraryRunSession?.(id || null);
@@ -964,7 +1025,7 @@ export function CaseLibraryPanel(props: Props) {
                                       type="button"
                                       className={`omc-phase-badge omc-library-session-badge omc-library-session-badge-reset ${badge.className}`}
                                       title="点击恢复为待跑"
-                                      disabled={props.librarySequentialRunning}
+                                      disabled={isRunLive}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void props.onResetSessionCaseToPending?.(

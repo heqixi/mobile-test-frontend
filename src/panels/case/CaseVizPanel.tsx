@@ -77,11 +77,17 @@ export function CaseVizPanel(props: Orchestrator) {
         goalSpaceSpaces={props.goalSpaceSpaces}
         selectedGoalSpaceIds={props.selectedGoalSpaceIds}
         activeGoalSpaceId={props.activeGoalSpaceId}
+        goalSpaceSessions={props.goalSpaceSessions}
+        activeGoalSpaceSessionId={props.activeGoalSpaceSessionId}
         onConnectGoalSpace={props.connectGoalSpace}
         onDisconnectGoalSpace={props.disconnectGoalSpace}
         onRefreshGoalSpaces={() => void props.refreshGoalSpaceSpaces()}
         onToggleGoalSpaceId={props.toggleGoalSpaceId}
         onSetActiveGoalSpaceId={props.setActiveGoalSpaceId}
+        onSetActiveGoalSpaceSessionId={props.setActiveGoalSpaceSessionId}
+        onRefreshGoalSpaceSessions={() =>
+          void props.refreshGoalSpaceSessions()
+        }
         list={libraryList}
         selectedId={librarySelectedId}
         outline={libraryOutline}
