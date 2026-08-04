@@ -51,6 +51,55 @@ import type {
 
 export type { RightPanelView };
 
+/** 同 thinkingId 增量合并；流式展开，ended 后折叠 */
+function applyThinkingEvent(
+  prev: AgentChatMessage[],
+  event: AgentLoopEventDto,
+): AgentChatMessage[] {
+  const thinkingId =
+    event.thinkingId ??
+    `think-${event.episodeId.slice(0, 8)}-${event.round ?? 0}`;
+  const phase = event.phase ?? 'delta';
+  const streaming = phase !== 'ended';
+  const idx = prev.findIndex(
+    (m) => m.role === 'thinking' && m.thinkingId === thinkingId,
+  );
+
+  if (idx < 0 || phase === 'started') {
+    // started 若已有同 id 则重置；否则新建
+    const base = eventToChatMessage(event);
+    if (idx >= 0 && phase === 'started') {
+      const next = [...prev];
+      next[idx] = {
+        ...base,
+        text: event.text ?? '',
+        thinkingStreaming: true,
+        collapsedByDefault: false,
+      };
+      return next;
+    }
+    return [...prev, base];
+  }
+
+  const cur = prev[idx];
+  let text = cur.text;
+  if (phase === 'delta' && event.text) {
+    text = `${cur.text}${event.text}`;
+  } else if (phase === 'ended' && event.text) {
+    // ended 带全文则覆盖；否则保留已累加
+    text = event.text;
+  }
+  const next = [...prev];
+  next[idx] = {
+    ...cur,
+    at: event.at ?? cur.at,
+    text,
+    thinkingStreaming: streaming,
+    collapsedByDefault: !streaming,
+  };
+  return next;
+}
+
 function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
   const id = `${event.type}-${event.at}-${Math.random().toString(36).slice(2, 7)}`;
   const long = (t: string) => t.length > 280;
@@ -74,6 +123,23 @@ function eventToChatMessage(event: AgentLoopEventDto): AgentChatMessage {
         eventType: event.type,
         text: `[plan] ${text}`,
         collapsedByDefault: long(text),
+      };
+    }
+    case 'turn.thinking': {
+      const thinkingId =
+        event.thinkingId ??
+        `think-${event.episodeId.slice(0, 8)}-${event.round ?? 0}`;
+      const streaming = event.phase !== 'ended';
+      return {
+        id: `thinking-${thinkingId}`,
+        role: 'thinking',
+        at: event.at,
+        streamId: event.streamId,
+        eventType: event.type,
+        thinkingId,
+        thinkingStreaming: streaming,
+        text: event.text ?? '',
+        collapsedByDefault: !streaming,
       };
     }
     case 'turn.plan':
@@ -315,6 +381,25 @@ export function useOrchestrator() {
       }
     },
   );
+  const [goalSpaceSessions, setGoalSpaceSessions] = useState<
+    Array<{
+      sessionId: string;
+      spaceId: string;
+      status: string;
+      displayName?: string;
+      updatedAt?: string;
+    }>
+  >([]);
+  const [activeGoalSpaceSessionId, setActiveGoalSpaceSessionId] = useState<
+    string | null
+  >(() => {
+    try {
+      const raw = localStorage.getItem('omc.goalSpace.sessionId');
+      return raw?.trim() || null;
+    } catch {
+      return null;
+    }
+  });
   const goalSpaceWantConnected = useRef(
     (() => {
       try {
@@ -327,12 +412,16 @@ export function useOrchestrator() {
   const goalSpaceBindRef = useRef<{
     baseUrl: string;
     spaceIds: string[];
+    sessionId?: string;
   } | null>(null);
   goalSpaceBindRef.current =
     goalSpaceConnected && selectedGoalSpaceIds.length > 0
       ? {
           baseUrl: goalSpaceUrl.trim() || GOAL_SPACE_BASE,
           spaceIds: selectedGoalSpaceIds,
+          ...(activeGoalSpaceSessionId
+            ? { sessionId: activeGoalSpaceSessionId }
+            : {}),
         }
       : null;
   const [libraryList, setLibraryList] = useState<ConnectedCaseSummaryDto[]>(
@@ -411,12 +500,24 @@ export function useOrchestrator() {
   const [agentSseOk, setAgentSseOk] = useState(false);
   const [sseEpoch, setSseEpoch] = useState(0);
   const agentSseOkRef = useRef(false);
+  const sseDownBeatsRef = useRef(0);
   const [playgroundExternalRun, setPlaygroundExternalRun] = useState<{
     id: string;
     command: string;
     actionKind?: string;
     maxActions?: number;
   } | null>(null);
+  /** Agent SSE playground_run 串行队列，避免覆盖丢命令 */
+  const playgroundQueueRef = useRef<
+    Array<{
+      id: string;
+      command: string;
+      actionKind?: string;
+      maxActions?: number;
+    }>
+  >([]);
+  const playgroundDispatchBusyRef = useRef(false);
+  const playgroundActiveIdRef = useRef<string | null>(null);
   const playgroundWaitersRef = useRef(
     new Map<
       string,
@@ -430,6 +531,49 @@ export function useOrchestrator() {
     >(),
   );
 
+  const pumpPlaygroundQueue = useCallback(() => {
+    if (playgroundDispatchBusyRef.current) return;
+    const next = playgroundQueueRef.current.shift();
+    if (!next) return;
+    playgroundDispatchBusyRef.current = true;
+    playgroundActiveIdRef.current = next.id;
+    void (async () => {
+      try {
+        const res = await agentClient.ackPlaygroundRun(next.id);
+        if (res?.ok !== true) {
+          playgroundDispatchBusyRef.current = false;
+          playgroundActiveIdRef.current = null;
+          pumpPlaygroundQueue();
+          return;
+        }
+        setPlaygroundExternalRun(next);
+      } catch {
+        playgroundDispatchBusyRef.current = false;
+        playgroundActiveIdRef.current = null;
+        pumpPlaygroundQueue();
+      }
+    })();
+  }, []);
+
+  const enqueuePlaygroundRun = useCallback(
+    (run: {
+      id: string;
+      command: string;
+      actionKind?: string;
+      maxActions?: number;
+    }) => {
+      if (
+        playgroundActiveIdRef.current === run.id ||
+        playgroundQueueRef.current.some((q) => q.id === run.id)
+      ) {
+        return;
+      }
+      playgroundQueueRef.current.push(run);
+      pumpPlaygroundQueue();
+    },
+    [pumpPlaygroundQueue],
+  );
+
   const runPlaygroundAct = useCallback(
     (command: string, opts?: { maxActions?: number; actionKind?: string }) => {
       const id = `sb_explore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -439,7 +583,7 @@ export function useOrchestrator() {
         durationMs?: number;
       }>((resolve) => {
         playgroundWaitersRef.current.set(id, { resolve });
-        setPlaygroundExternalRun({
+        enqueuePlaygroundRun({
           id,
           command,
           actionKind: opts?.actionKind ?? 'explore',
@@ -454,7 +598,7 @@ export function useOrchestrator() {
         }, 120_000);
       });
     },
-    [],
+    [enqueuePlaygroundRun],
   );
 
   const onPlaygroundExternalRunResult = useCallback(
@@ -467,9 +611,20 @@ export function useOrchestrator() {
         playgroundWaitersRef.current.delete(id);
         w.resolve(result);
       }
+      if (playgroundActiveIdRef.current === id) {
+        playgroundActiveIdRef.current = null;
+      }
+      playgroundDispatchBusyRef.current = false;
+      setPlaygroundExternalRun((cur) => (cur?.id === id ? null : cur));
+      queueMicrotask(() => pumpPlaygroundQueue());
     },
-    [],
+    [pumpPlaygroundQueue],
   );
+
+  const clearPlaygroundExternalRun = useCallback(() => {
+    // UniversalPlayground 已吃掉 request；忙标记保持到 result 回调
+    setPlaygroundExternalRun(null);
+  }, []);
   const activeStreamIdRef = useRef<string | null>(null);
   const agentAbortRequestedRef = useRef(false);
   /** 整案连跑世代号；单步运行时递增以取消进行中的 for 循环 */
@@ -561,112 +716,32 @@ export function useOrchestrator() {
   /**
    * 常驻订阅 Agent SSE。
    * - 本端正在跑 Instruction 时：只收 activeStreamId（避免串流）
-   * - 空闲时：镜像全部事件（含 CLI `case run`），并 ack playground_run 驱动控机对话
+   * - 空闲时：镜像全部事件（含 CLI `case run`）
+   * - turn.playground_run：始终 ack 并串行推到 UniversalPlayground 对话流
    */
   useEffect(() => {
     const unsubscribe = agentClient.subscribeEvents(
       (event) => {
-        const localDriving = agentLoadingRef.current;
-        const active = activeStreamIdRef.current;
-        if (
-          localDriving &&
-          active &&
-          event.streamId &&
-          event.streamId !== active
-        ) {
-          return;
-        }
-        // CLI / 远端流：空闲时跟随最新 stream，便于控机 ack 与对话对齐
-        if (!localDriving && event.streamId) {
-          activeStreamIdRef.current = event.streamId;
-        }
-        setAgentChatMessages((prev) => [...prev, eventToChatMessage(event)]);
-
-        if (
-          event.type === 'episode.started' &&
-          event.instructionId &&
-          !localDriving
-        ) {
-          const instructionId = event.instructionId;
-          setActiveInstructionId(instructionId);
-          setAgentRunStates((prev) => ({
-            ...prev,
-            [instructionId]: {
-              instructionId,
-              status: 'running',
-              startedAt: event.at ?? new Date().toISOString(),
-            },
-          }));
-        }
-        if (
-          (event.type === 'episode.completed' ||
-            event.type === 'episode.failed' ||
-            event.type === 'episode.aborted') &&
-          event.instructionId &&
-          !localDriving
-        ) {
-          const instructionId = event.instructionId;
-          const status =
-            event.type === 'episode.completed'
-              ? 'completed'
-              : event.type === 'episode.aborted'
-                ? 'aborted'
-                : 'failed';
-          setAgentRunStates((prev) => ({
-            ...prev,
-            [instructionId]: {
-              ...(prev[instructionId] ?? {
-                instructionId,
-                startedAt: event.at,
-              }),
-              instructionId,
-              status,
-              finishedAt: event.at ?? new Date().toISOString(),
-            },
-          }));
-        }
-
-        if (
-          event.type === 'turn.visual_evidence' &&
-          event.instructionId &&
-          (event.bindAsCandidate || event.bindAsGolden) &&
-          (event.imageHttpUrl ||
-            event.annotatedDataUrl ||
-            event.screenshotDataUrl ||
-            event.localPath)
-        ) {
-          const instructionId = event.instructionId;
-          const as = event.bindAsGolden ? 'golden' : 'candidate';
-          setLibraryInstructions((prev) =>
-            applyVisualEvidenceSseBind(prev, {
-              instructionId,
-              evidenceId: event.evidenceId ?? `ve-${Date.now()}`,
-              at: event.at,
-              as,
-              annotatedDataUrl: event.annotatedDataUrl,
-              screenshotDataUrl: event.screenshotDataUrl,
-              imageHttpUrl: event.imageHttpUrl,
-              localPath: event.localPath,
-              fileUrl: event.fileUrl,
-              regions: event.regions,
-            }),
+        try {
+          const localDriving = agentLoadingRef.current;
+          const active = activeStreamIdRef.current;
+          const streamMismatch = Boolean(
+            localDriving &&
+              active &&
+              event.streamId &&
+              event.streamId !== active,
           );
-        }
 
-        if (
-          event.type === 'turn.playground_run' &&
-          event.requestId &&
-          event.command
-        ) {
-          const requestId = event.requestId;
-          const command = event.command;
-          void (async () => {
-            try {
-              const res = await agentClient.ackPlaygroundRun(requestId);
-              if (res?.ok !== true) return;
-              setPlaygroundExternalRun({
-                id: requestId,
-                command,
+          // 控机命令：即使本端在跑其它 stream，也尽量不丢（排队）；本端驱动时仅收本 stream
+          if (
+            event.type === 'turn.playground_run' &&
+            event.requestId &&
+            event.command
+          ) {
+            if (!streamMismatch) {
+              enqueuePlaygroundRun({
+                id: event.requestId,
+                command: event.command,
                 actionKind:
                   typeof event.actionKind === 'string'
                     ? event.actionKind
@@ -676,10 +751,124 @@ export function useOrchestrator() {
                     ? event.maxActions
                     : undefined,
               });
-            } catch {
-              // ack 失败（已超时回退 freeform）→ 不启动 UniversalPlayground，避免抢 /execute
             }
-          })();
+          }
+
+          if (streamMismatch) {
+            return;
+          }
+
+          // CLI / 远端流：空闲时跟随最新 stream
+          if (!localDriving && event.streamId) {
+            if (activeStreamIdRef.current !== event.streamId) {
+              activeStreamIdRef.current = event.streamId;
+              if (event.type === 'episode.started') {
+                setAgentChatMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `remote-${event.streamId}-${Date.now()}`,
+                    role: 'system',
+                    at: event.at ?? new Date().toISOString(),
+                    streamId: event.streamId,
+                    text: `远端/CLI 运行接入 · stream ${String(event.streamId).slice(0, 12)}…`,
+                  },
+                ]);
+              }
+            }
+          }
+
+          setAgentChatMessages((prev) => {
+            try {
+              if (event.type === 'turn.thinking') {
+                return applyThinkingEvent(prev, event);
+              }
+              return [...prev, eventToChatMessage(event)];
+            } catch (err) {
+              console.warn(
+                '[agent-sse] chat update failed',
+                event.type,
+                err instanceof Error ? err.message : err,
+              );
+              return prev;
+            }
+          });
+
+          if (
+            event.type === 'episode.started' &&
+            event.instructionId &&
+            !localDriving
+          ) {
+            const instructionId = event.instructionId;
+            setActiveInstructionId(instructionId);
+            setAgentRunStates((prev) => ({
+              ...prev,
+              [instructionId]: {
+                instructionId,
+                status: 'running',
+                startedAt: event.at ?? new Date().toISOString(),
+              },
+            }));
+          }
+          if (
+            (event.type === 'episode.completed' ||
+              event.type === 'episode.failed' ||
+              event.type === 'episode.aborted') &&
+            event.instructionId &&
+            !localDriving
+          ) {
+            const instructionId = event.instructionId;
+            const status =
+              event.type === 'episode.completed'
+                ? 'completed'
+                : event.type === 'episode.aborted'
+                  ? 'aborted'
+                  : 'failed';
+            setAgentRunStates((prev) => ({
+              ...prev,
+              [instructionId]: {
+                ...(prev[instructionId] ?? {
+                  instructionId,
+                  startedAt: event.at,
+                }),
+                instructionId,
+                status,
+                finishedAt: event.at ?? new Date().toISOString(),
+              },
+            }));
+          }
+
+          if (
+            event.type === 'turn.visual_evidence' &&
+            event.instructionId &&
+            (event.bindAsCandidate || event.bindAsGolden) &&
+            (event.imageHttpUrl ||
+              event.annotatedDataUrl ||
+              event.screenshotDataUrl ||
+              event.localPath)
+          ) {
+            const instructionId = event.instructionId;
+            const as = event.bindAsGolden ? 'golden' : 'candidate';
+            setLibraryInstructions((prev) =>
+              applyVisualEvidenceSseBind(prev, {
+                instructionId,
+                evidenceId: event.evidenceId ?? `ve-${Date.now()}`,
+                at: event.at,
+                as,
+                annotatedDataUrl: event.annotatedDataUrl,
+                screenshotDataUrl: event.screenshotDataUrl,
+                imageHttpUrl: event.imageHttpUrl,
+                localPath: event.localPath,
+                fileUrl: event.fileUrl,
+                regions: event.regions,
+              }),
+            );
+          }
+        } catch (err) {
+          console.warn(
+            '[agent-sse] handler failed',
+            event?.type,
+            err instanceof Error ? err.message : err,
+          );
         }
       },
       {
@@ -698,7 +887,24 @@ export function useOrchestrator() {
       agentSseOkRef.current = false;
       setAgentSseOk(false);
     };
-  }, [sseEpoch]);
+  }, [sseEpoch, enqueuePlaygroundRun]);
+
+  /** SSE 断开时自动重建，保证 CLI/远端事件能进对话流 */
+  useEffect(() => {
+    const timer = setInterval(() => {
+      // 连续两拍仍断开再重建，避免瞬时抖动打掉正在收的 thinking/plan
+      if (!agentSseOkRef.current) {
+        sseDownBeatsRef.current += 1;
+        if (sseDownBeatsRef.current >= 2) {
+          sseDownBeatsRef.current = 0;
+          setSseEpoch((n) => n + 1);
+        }
+      } else {
+        sseDownBeatsRef.current = 0;
+      }
+    }, 6_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!session) return;
@@ -852,7 +1058,15 @@ export function useOrchestrator() {
           : [];
       try {
         await agentClient.bindGoalSpace(
-          spaceIds.length > 0 ? { baseUrl: url, spaceIds } : null,
+          spaceIds.length > 0
+            ? {
+                baseUrl: url,
+                spaceIds,
+                ...(activeGoalSpaceSessionId
+                  ? { sessionId: activeGoalSpaceSessionId }
+                  : {}),
+              }
+            : null,
         );
       } catch {
         // agent 未启动时仍允许前端绑定；跑 Instruction 时再带 bind
@@ -862,23 +1076,33 @@ export function useOrchestrator() {
       setGoalSpaceSpaces([]);
       setSelectedGoalSpaceIds([]);
       setActiveGoalSpaceId(null);
+      setGoalSpaceSessions([]);
+      setActiveGoalSpaceSessionId(null);
       setGoalSpaceError(err instanceof Error ? err.message : String(err));
     } finally {
       setGoalSpaceBusy(false);
     }
-  }, [goalSpaceUrl, refreshGoalSpaceSpaces, selectedGoalSpaceIds]);
+  }, [
+    goalSpaceUrl,
+    refreshGoalSpaceSpaces,
+    selectedGoalSpaceIds,
+    activeGoalSpaceSessionId,
+  ]);
 
   const disconnectGoalSpace = useCallback(async () => {
     setGoalSpaceConnected(false);
     setGoalSpaceSpaces([]);
     setSelectedGoalSpaceIds([]);
     setActiveGoalSpaceId(null);
+    setGoalSpaceSessions([]);
+    setActiveGoalSpaceSessionId(null);
     setGoalSpaceError(null);
     goalSpaceWantConnected.current = false;
     try {
       localStorage.removeItem('omc.goalSpace.connected');
       localStorage.removeItem('omc.goalSpace.selectedIds');
       localStorage.removeItem('omc.goalSpace.activeId');
+      localStorage.removeItem('omc.goalSpace.sessionId');
     } catch {
       /* ignore */
     }
@@ -897,7 +1121,7 @@ export function useOrchestrator() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 持久化多选 / 采样主 space
+  // 持久化多选 / 采样主 space / CaptureSession
   useEffect(() => {
     if (!goalSpaceConnected) return;
     try {
@@ -910,6 +1134,14 @@ export function useOrchestrator() {
       } else {
         localStorage.removeItem('omc.goalSpace.activeId');
       }
+      if (activeGoalSpaceSessionId) {
+        localStorage.setItem(
+          'omc.goalSpace.sessionId',
+          activeGoalSpaceSessionId,
+        );
+      } else {
+        localStorage.removeItem('omc.goalSpace.sessionId');
+      }
       localStorage.setItem(
         'omc.goalSpace.url',
         goalSpaceUrl.trim() || GOAL_SPACE_BASE,
@@ -921,8 +1153,50 @@ export function useOrchestrator() {
     goalSpaceConnected,
     selectedGoalSpaceIds,
     activeGoalSpaceId,
+    activeGoalSpaceSessionId,
     goalSpaceUrl,
   ]);
+
+  const refreshGoalSpaceSessions = useCallback(
+    async (spaceId?: string | null) => {
+      const sid = (spaceId ?? activeGoalSpaceId)?.trim();
+      if (!sid || !goalSpaceConnected) {
+        setGoalSpaceSessions([]);
+        return [];
+      }
+      try {
+        const client = createGoalSpaceClient({
+          baseUrl: goalSpaceUrl.trim() || GOAL_SPACE_BASE,
+        });
+        const list = await client.listOpenSessions(sid);
+        const mapped = list.map((s) => ({
+          sessionId: s.sessionId,
+          spaceId: s.spaceId,
+          status: s.status,
+          displayName: s.displayName,
+          updatedAt: s.updatedAt,
+        }));
+        setGoalSpaceSessions(mapped);
+        setActiveGoalSpaceSessionId((cur) => {
+          if (cur && mapped.some((s) => s.sessionId === cur)) return cur;
+          return mapped[0]?.sessionId ?? null;
+        });
+        return mapped;
+      } catch {
+        setGoalSpaceSessions([]);
+        return [];
+      }
+    },
+    [activeGoalSpaceId, goalSpaceConnected, goalSpaceUrl],
+  );
+
+  useEffect(() => {
+    if (!goalSpaceConnected || !activeGoalSpaceId) {
+      setGoalSpaceSessions([]);
+      return;
+    }
+    void refreshGoalSpaceSessions(activeGoalSpaceId);
+  }, [goalSpaceConnected, activeGoalSpaceId, refreshGoalSpaceSessions]);
 
   const toggleGoalSpaceId = useCallback((spaceId: string) => {
     setSelectedGoalSpaceIds((prev) => {
@@ -939,17 +1213,30 @@ export function useOrchestrator() {
     });
   }, []);
 
-  // 多选变化时同步 agent 会话绑定（按需检索 scope）
+  // 多选 / session 变化时同步 agent 会话绑定（按需检索 + 可选 CaptureSession 稿）
   useEffect(() => {
     if (!goalSpaceConnected) return;
     const url = goalSpaceUrl.trim() || GOAL_SPACE_BASE;
     const spaceIds = selectedGoalSpaceIds;
     void agentClient
       .bindGoalSpace(
-        spaceIds.length > 0 ? { baseUrl: url, spaceIds } : null,
+        spaceIds.length > 0
+          ? {
+              baseUrl: url,
+              spaceIds,
+              ...(activeGoalSpaceSessionId
+                ? { sessionId: activeGoalSpaceSessionId }
+                : {}),
+            }
+          : null,
       )
       .catch(() => undefined);
-  }, [goalSpaceConnected, goalSpaceUrl, selectedGoalSpaceIds]);
+  }, [
+    goalSpaceConnected,
+    goalSpaceUrl,
+    selectedGoalSpaceIds,
+    activeGoalSpaceSessionId,
+  ]);
 
   const applyCompiledBundle = useCallback(
     (bundle: ConnectedCompiledBundleDto | { empty: true }) => {
@@ -1443,6 +1730,9 @@ export function useOrchestrator() {
                   goalSpaceUrl.trim() ||
                   GOAL_SPACE_BASE,
                 spaceIds,
+                ...(baseBind?.sessionId
+                  ? { sessionId: baseBind.sessionId }
+                  : {}),
               }
             : baseBind;
         const sessionId = activeRunSessionIdRef.current;
@@ -1452,11 +1742,12 @@ export function useOrchestrator() {
           ? enriched.metadata.featureBindings.length
           : 0;
         console.log(
-          '[GoalSpace] 跑 Instruction：按需 retrieve + featureBindings',
+          '[GoalSpace] 跑 Instruction：按需 retrieve + featureBindings + session稿',
           bind
             ? {
                 baseUrl: bind.baseUrl,
                 spaceIds: bind.spaceIds,
+                sessionId: bind.sessionId ?? null,
                 instructionId,
                 caseBoundSpaceId: caseBoundSpaceId ?? null,
                 featureBindings: fbCount,
@@ -3219,11 +3510,15 @@ export function useOrchestrator() {
     goalSpaceSpaces,
     selectedGoalSpaceIds,
     activeGoalSpaceId,
+    goalSpaceSessions,
+    activeGoalSpaceSessionId,
     connectGoalSpace,
     disconnectGoalSpace,
     refreshGoalSpaceSpaces,
+    refreshGoalSpaceSessions,
     toggleGoalSpaceId,
     setActiveGoalSpaceId,
+    setActiveGoalSpaceSessionId,
     libraryList,
     libraryQuery,
     setLibraryQuery,
@@ -3280,7 +3575,7 @@ export function useOrchestrator() {
     clearAgentChat,
     appendAgentChat,
     playgroundExternalRun,
-    clearPlaygroundExternalRun: () => setPlaygroundExternalRun(null),
+    clearPlaygroundExternalRun,
     runPlaygroundAct,
     onPlaygroundExternalRunResult,
   };
