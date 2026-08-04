@@ -349,7 +349,7 @@ export function GoalSpacePanel({
     return shot?.dataUrl ?? null;
   }, []);
 
-  const draftMode = viewMode === 'draft';
+  const draftMode = true;
 
   const live = useLiveKeyframeMatch({
     client,
@@ -890,7 +890,6 @@ export function GoalSpacePanel({
     if (snap === keyframeSavedSnap.current) return;
 
     const saveLogic =
-      Boolean(grow.runId) &&
       Boolean(grow.viewModel?.states.some((s) => s.id === selectedId))
         ? async () => {
             await grow.patchDraft((prev) => ({
@@ -1236,76 +1235,6 @@ export function GoalSpacePanel({
     }
   }, [client, sessionId, selectedId, sessionOpen, refreshSession]);
 
-  const onCreate = async () => {
-    setBusy(true);
-    try {
-      const s = await client.createSession({
-        spaceId: spaceId.trim(),
-        forceNew: true,
-      });
-      setSessionId(s.sessionId);
-      setSession(s);
-      setSessionPick(s.sessionId);
-      setStatus(`session ${s.sessionId}`);
-      setSelectedId(null);
-      setAnnotateDraft(null);
-      setFromId(s.cursorKeyframeId ?? '');
-      setPinnedKeyframeId(null);
-      setViewMode('draft');
-      await refreshOpenSessions();
-    } catch (e) {
-      setStatus(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onCreateFromVersion = async () => {
-    if (!selectedVersion) return;
-    setBusy(true);
-    try {
-      const s = await client.createSession({
-        spaceId: spaceId.trim(),
-        fromVersion: selectedVersion,
-      });
-      setSessionId(s.sessionId);
-      setSession(s);
-      setSessionPick(s.sessionId);
-      setFromId(s.cursorKeyframeId ?? '');
-      setPinnedKeyframeId(null);
-      setViewMode('draft');
-      setLiveEnabled(true);
-      await refreshOpenSessions();
-      const cursorId = s.cursorKeyframeId;
-      const kf = cursorId
-        ? s.keyframes.find((k) => k.keyframeId === cursorId)
-        : undefined;
-      if (kf) {
-        const draft = {
-          screenName: kf.screenName,
-          tags: kf.tags ?? [],
-          groupId: kf.groupId ?? '',
-        };
-        setSelectedId(kf.keyframeId);
-        setAnnotateDraft(draft);
-        keyframeSavedSnap.current = JSON.stringify({
-          keyframeId: kf.keyframeId,
-          ...draft,
-        });
-      } else {
-        setSelectedId(null);
-        setAnnotateDraft(null);
-      }
-      setStatus(
-        `已基于 ${selectedVersion} 开启会话 · ${s.keyframes.length} 帧 / ${s.transitions.length} 边`,
-      );
-    } catch (e) {
-      setStatus(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const onMarkKeyframe = async () => {
     if (!sessionId) return;
     setBusy(true);
@@ -1381,7 +1310,6 @@ export function GoalSpacePanel({
       setStatus(`已发布 ${r.ref.spaceId}@${r.ref.version}`);
       await refreshSession(sessionId);
       await refreshVersions(r.ref.spaceId, r.ref.version);
-      setViewMode('version');
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1391,7 +1319,7 @@ export function GoalSpacePanel({
 
   const onChangeTransitionAction = useCallback(
     (transitionId: string, nextAction: string) => {
-      if (logicEditMode && grow.runId) {
+      if (logicEditMode) {
         void grow
           .patchDraft((prev) => ({
             ...prev,
@@ -1480,7 +1408,7 @@ export function GoalSpacePanel({
       setAddingChild(true);
       setAnnotateError(null);
       try {
-        if (logicEditMode && grow.runId) {
+        if (logicEditMode) {
           const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const groupId =
@@ -1627,7 +1555,7 @@ export function GoalSpacePanel({
     setAnnotateDeleting(true);
     setAnnotateError(null);
     try {
-      if (logicEditMode && grow.runId) {
+      if (logicEditMode) {
         await grow.patchDraft((prev) => ({
           ...prev,
           states: prev.states.filter((s) => s.id !== selectedId),
@@ -1655,9 +1583,26 @@ export function GoalSpacePanel({
     }
   };
 
+  const libraryBusyFlag = Boolean(libraryBusy);
+  const samplingBound =
+    Boolean(samplingBoundSpaceId) &&
+    samplingBoundSpaceId === spaceId;
+  /** Space + open Session：可人工增删改逻辑图节点/边 */
+  const canEditLogic = Boolean(
+    samplingBound && sessionId && session?.status === 'open',
+  );
+  const canGrowFromCases =
+    goalSpaceConnected &&
+    samplingBound &&
+    libraryConnected &&
+    (libraryCaseCount ?? 0) > 0 &&
+    !grow.active &&
+    !libraryBusyFlag &&
+    !bindBusy;
+
   const onConnectLogic = useCallback(
     (fromStateId: string, toStateId: string) => {
-      if (!grow.runId || fromStateId === toStateId) return;
+      if (!canEditLogic || fromStateId === toStateId) return;
       void grow
         .patchDraft((prev) => {
           if (
@@ -1685,21 +1630,69 @@ export function GoalSpacePanel({
         .then(() => setStatus('已连边（可在侧栏改动作文案）'))
         .catch((e) => setStatus(e instanceof Error ? e.message : String(e)));
     },
-    [grow],
+    [grow, canEditLogic],
   );
 
-  const libraryBusyFlag = Boolean(libraryBusy);
-  const samplingBound =
-    Boolean(samplingBoundSpaceId) &&
-    samplingBoundSpaceId === spaceId;
-  const canGrowFromCases =
-    goalSpaceConnected &&
-    samplingBound &&
-    libraryConnected &&
-    (libraryCaseCount ?? 0) > 0 &&
-    !grow.active &&
-    !libraryBusyFlag &&
-    !bindBusy;
+  const onAddLogicState = useCallback(async () => {
+    if (!canEditLogic) return;
+    const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const groupId =
+      session?.groups?.[0]?.id ??
+      grow.viewModel?.groups[0]?.id ??
+      'g_default';
+    const label = `状态 ${(grow.viewModel?.states.length ?? 0) + 1}`;
+    try {
+      await grow.patchDraft((prev) => ({
+        ...prev,
+        groups: prev.groups.some((g) => g.id === groupId)
+          ? prev.groups
+          : [
+              ...prev.groups,
+              {
+                id: groupId,
+                label: groupId === 'g_default' ? '默认分区' : groupId,
+              },
+            ],
+        states: [
+          ...prev.states,
+          {
+            id: newId,
+            groupId,
+            label,
+            discriminators: [],
+          },
+        ],
+      }));
+      const draft = { screenName: label, tags: [] as string[], groupId };
+      setSelectedId(newId);
+      setAnnotateDraft(draft);
+      keyframeSavedSnap.current = JSON.stringify({
+        keyframeId: newId,
+        ...draft,
+      });
+      setAnnotateError(null);
+      setAnnotateSaveHint(null);
+      setStatus('已添加状态节点');
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  }, [canEditLogic, grow, session?.groups]);
+
+  const onDeleteLogicEdge = useCallback(
+    (edgeId: string) => {
+      if (!canEditLogic) return;
+      void grow
+        .patchDraft((prev) => ({
+          ...prev,
+          edges: prev.edges.filter((e) => e.id !== edgeId),
+        }))
+        .then(() => setAnnotateSaveHint('边已删除'))
+        .catch((e) =>
+          setAnnotateError(e instanceof Error ? e.message : String(e)),
+        );
+    },
+    [canEditLogic, grow],
+  );
 
   /** 置顶临时空 Space + 服务端已有 Space */
   const spaceOptions = useMemo(() => {
@@ -2036,7 +2029,7 @@ export function GoalSpacePanel({
                 ? grow.paused
                   ? '已暂停'
                   : '采样中…'
-                : '生长当前稿'}
+                : '开始生长'}
             </button>
             {grow.active ? (
               <>
@@ -2044,7 +2037,7 @@ export function GoalSpacePanel({
                   type="button"
                   className="omc-btn"
                   disabled={!grow.paused}
-                  title="继续生长当前稿"
+                  title="继续生长"
                   onClick={onResumeGrow}
                 >
                   继续
@@ -2070,113 +2063,46 @@ export function GoalSpacePanel({
             ) : null}
           </div>
 
-          <div className="omc-gs-toolbar">
-            <div className="omc-gs-mode-toggle" role="group" aria-label="视图模式">
-              <button
-                type="button"
-                className={`omc-btn${draftMode ? ' omc-gs-mode-active' : ''}`}
-                onClick={() => {
-                  setViewMode('draft');
-                  setSelectedId(null);
-                  setAnnotateDraft(null);
-                }}
-              >
-                当前稿
-              </button>
-              <button
-                type="button"
-                className={`omc-btn${!draftMode ? ' omc-gs-mode-active' : ''}`}
-                disabled={versions.length === 0 && !versionsLoading}
-                onClick={() => {
-                  setViewMode('version');
-                  setSelectedId(null);
-                  setAnnotateDraft(null);
-                }}
-              >
-                历史稿
-              </button>
-            </div>
-            {!draftMode ? (
-              <label className="omc-gs-field inline">
-                版本
-                <select
-                  value={selectedVersion ?? ''}
-                  disabled={versionsLoading || versions.length === 0}
-                  onChange={(e) => {
-                    setSelectedVersion(e.target.value || null);
-                    setSelectedId(null);
-                    setAnnotateDraft(null);
-                  }}
-                >
-                  {versions.length === 0 ? (
-                    <option value="">尚未发布历史稿</option>
-                  ) : (
-                    versions.map((v) => (
-                      <option key={v.ref.version} value={v.ref.version}>
-                        {v.ref.version} · {v.keyframeCount}帧/
-                        {v.transitionCount}边
-                      </option>
-                    ))
-                  )}
-                </select>
-              </label>
-            ) : null}
-          </div>
-
           <div className="omc-gs-toolbar-btns">
-            {!draftMode ? (
-              <button
-                type="button"
-                className="omc-btn omc-library-run-btn"
-                disabled={
-                  busy ||
-                  !goalSpaceConnected ||
-                  !spaceId ||
-                  !selectedVersion
-                }
-                title="把所选历史稿克隆为当前稿（会替换同 Space 未发布的当前稿）"
-                onClick={() => void onCreateFromVersion()}
-              >
-                恢复为当前稿
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="omc-btn"
-                  disabled={busy || !goalSpaceConnected || !spaceId}
-                  onClick={onCreate}
-                  title="打开或复用本 Space 的当前稿"
-                >
-                  打开当前稿
-                </button>
-                <button
-                  type="button"
-                  className="omc-btn"
-                  disabled={busy || !sessionId || !sessionOpen}
-                  onClick={() => void onMarkKeyframe()}
-                >
-                  截图并标记关键帧
-                </button>
-                <button
-                  type="button"
-                  className="omc-btn"
-                  disabled={busy || !sessionId || !sessionOpen || !fromId}
-                  onClick={() => void onRecordTransition()}
-                >
-                  记录转移 (from→cursor)
-                </button>
-                <button
-                  type="button"
-                  className="omc-btn omc-library-run-btn"
-                  disabled={busy || !sessionId || !sessionOpen}
-                  onClick={() => void onSubmit()}
-                >
-                  发布为历史稿
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={!canEditLogic || busy || Boolean(grow.draftSaving)}
+              title="在生长逻辑图上新增 State 节点"
+              onClick={() => void onAddLogicState()}
+            >
+              添加状态
+            </button>
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={busy || !sessionId || !sessionOpen}
+              onClick={() => void onMarkKeyframe()}
+            >
+              截图并标记关键帧
+            </button>
+            <button
+              type="button"
+              className="omc-btn"
+              disabled={busy || !sessionId || !sessionOpen || !fromId}
+              onClick={() => void onRecordTransition()}
+            >
+              记录转移 (from→cursor)
+            </button>
+            <button
+              type="button"
+              className="omc-btn omc-library-run-btn"
+              disabled={busy || !sessionId || !sessionOpen}
+              onClick={() => void onSubmit()}
+            >
+              发布版本
+            </button>
           </div>
+          {canEditLogic ? (
+            <p className="omc-muted omc-gs-sample-status">
+              人工编辑：拖线连边；点节点改标签/删 State；侧栏可改边动作
+            </p>
+          ) : null}
         </aside>
 
         {/* 右：用例选择 + 详情 */}
@@ -2364,62 +2290,42 @@ export function GoalSpacePanel({
       ) : null}
 
       <div className="omc-gs-status">
-        {draftMode ? (
-          sessionId ? (
-            <span>
-              会话 <code>{sessionId.slice(0, 8)}…</code> · {session?.status ?? '…'}
-              {session?.baseVersion ? (
-                <>
-                  {' '}
-                  · 基于 <code>{session.baseVersion}</code>
-                </>
-              ) : null}{' '}
-              · {session?.keyframes.length ?? 0} 帧 /{' '}
-              {session?.transitions.length ?? 0} 边 · guided:{' '}
-              {guided.phase}
-            </span>
-          ) : (
-            <span className="omc-muted">未开启会话</span>
-          )
-        ) : (
+        {sessionId ? (
           <span>
-            编辑已发布{' '}
-            <code>
-              {spaceId.trim()}@{selectedVersion ?? '…'}
-            </code>{' '}
-            · {versionGraph?.keyframes.length ?? 0} 帧 /{' '}
-            {versionGraph?.transitions.length ?? 0} 边
-            {versionsLoading ? ' · 加载中…' : ''}
+            会话 <code>{sessionId.slice(0, 8)}…</code> · {session?.status ?? '…'}
+            {session?.baseVersion ? (
+              <>
+                {' '}
+                · 基于 <code>{session.baseVersion}</code>
+              </>
+            ) : null}{' '}
+            · {session?.keyframes.length ?? 0} 帧 /{' '}
+            {session?.transitions.length ?? 0} 边 · guided: {guided.phase}
           </span>
+        ) : (
+          <span className="omc-muted">未开启会话</span>
         )}
         {status && <span className="omc-gs-status-msg">{status}</span>}
       </div>
 
-      {draftMode && (
-        <LiveMatchStatusBar
-          enabled={liveEnabled}
-          phase={live.phase}
-          liveKeyframeId={live.liveKeyframeId}
-          liveScreenName={liveScreenName}
-          score={live.liveScore}
-          rejectReason={live.rejectReason}
-          pinned={Boolean(pinnedKeyframeId)}
-          pinnedScreenName={pinnedScreenName}
-          onToggle={setLiveEnabled}
-          onUnpin={() => setPinnedKeyframeId(null)}
-        />
-      )}
+      <LiveMatchStatusBar
+        enabled={liveEnabled}
+        phase={live.phase}
+        liveKeyframeId={live.liveKeyframeId}
+        liveScreenName={liveScreenName}
+        score={live.liveScore}
+        rejectReason={live.rejectReason}
+        pinned={Boolean(pinnedKeyframeId)}
+        pinnedScreenName={pinnedScreenName}
+        onToggle={setLiveEnabled}
+        onUnpin={() => setPinnedKeyframeId(null)}
+      />
 
       <div className="omc-gs-workspace">
         <KeyframeAnnotateDrawer
-          open={
-            Boolean(grow.viewModel) ||
-            (draftMode
-              ? Boolean(sessionId)
-              : Boolean(selectedVersion && versionGraph))
-          }
+          open={Boolean(grow.viewModel) || Boolean(sessionId)}
           sampleForm={
-            !logicEditMode && draftMode && sessionId
+            !logicEditMode && sessionId
               ? {
                   groupId: markGroupId,
                   groups: session?.groups ?? [],
@@ -2493,11 +2399,7 @@ export function GoalSpacePanel({
                 : null
           }
           groups={
-            logicEditMode
-              ? grow.viewModel?.groups
-              : draftMode
-                ? session?.groups
-                : versionGraph?.groups
+            logicEditMode ? grow.viewModel?.groups : session?.groups
           }
           inbound={inbound}
           outbound={outbound}
@@ -2537,13 +2439,9 @@ export function GoalSpacePanel({
                       ),
                     );
                 }
-              : draftMode
-                ? sessionOpen
-                  ? (label) => void onAddGroupInDetail(label)
-                  : undefined
-                : selectedVersion
-                  ? (label) => void onAddGroupInDetail(label)
-                  : undefined
+              : sessionOpen
+                ? (label) => void onAddGroupInDetail(label)
+                : undefined
           }
           addingGroup={addingGroup}
           onChangeTags={(tags) =>
@@ -2553,33 +2451,36 @@ export function GoalSpacePanel({
           onChangeNote={onChangeNote}
           onRemoveNote={(id) => void onRemoveNote(id)}
           onRelabel={
-            !logicEditMode && sessionOpen && draftMode
+            !logicEditMode && sessionOpen
               ? () => void onRelabel()
               : undefined
           }
           onChangeTransitionAction={onChangeTransitionAction}
+          onDeleteEdge={
+            logicEditMode && canEditLogic ? onDeleteLogicEdge : undefined
+          }
           onDelete={
-            logicEditMode && grow.runId
-              ? () => void onDeleteKeyframe()
-              : sessionOpen && draftMode
+            logicEditMode
+              ? canEditLogic
+                ? () => void onDeleteKeyframe()
+                : undefined
+              : sessionOpen
                 ? () => void onDeleteKeyframe()
                 : undefined
           }
           deleting={annotateDeleting}
           onJumpTo={openAnnotate}
           onSetAsFrom={
-            !logicEditMode && draftMode ? (id) => setFromId(id) : undefined
+            !logicEditMode ? (id) => setFromId(id) : undefined
           }
           onAddChild={
-            logicEditMode && grow.runId
-              ? (input) => void onAddChild(input)
-              : draftMode
-                ? sessionOpen
-                  ? (input) => void onAddChild(input)
-                  : undefined
-                : selectedVersion
-                  ? (input) => void onAddChild(input)
-                  : undefined
+            logicEditMode
+              ? canEditLogic
+                ? (input) => void onAddChild(input)
+                : undefined
+              : sessionOpen
+                ? (input) => void onAddChild(input)
+                : undefined
           }
           addingChild={addingChild}
         />
@@ -2590,7 +2491,7 @@ export function GoalSpacePanel({
           highlight={highlight}
           resolveScreenshotUrl={resolveScreenshotUrl}
           centerFocusId={graphCenterFocusId}
-          editableLogic={Boolean(grow.viewModel && grow.runId)}
+          editableLogic={canEditLogic}
           onConnectLogic={onConnectLogic}
           onNodeClick={openAnnotate}
           onEdgeClick={({ fromId: fid }) => openAnnotate(fid)}

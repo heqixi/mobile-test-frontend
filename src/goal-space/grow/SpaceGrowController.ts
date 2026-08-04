@@ -126,13 +126,6 @@ export function envelopesToChat(
   return out;
 }
 
-/** @deprecated 旧 turns 聊天；保留导出以免外部引用断裂 */
-export function builderTurnsToChat(
-  _turns: unknown[],
-): SpaceGrowChatMessage[] {
-  return [];
-}
-
 /**
  * 创建 CorpusRun；SSE 实时灌聊天；仅在 verify_pending 时做 Device Worker。
  */
@@ -172,13 +165,11 @@ export async function runSpaceGrow(
     throw new Error('已停止');
   };
 
-  const liveScreen = await device.captureLiveScreen();
+  // draft / liveScreen 均由服务端从 Session + executor 按需取得，FE 只提交用例语料
   const created = await client.createBuilderRun(spaceId, {
-    mode: 'llm',
     sessionId,
     libraryCases,
     maxCases: libraryCases.length,
-    liveScreen,
   });
   pushSnapshot(created);
   onStatus?.(

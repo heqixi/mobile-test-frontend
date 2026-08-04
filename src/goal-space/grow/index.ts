@@ -13,7 +13,6 @@ export { createPlaygroundDeviceVerify } from './playgroundDeviceVerify.js';
 export {
   runSpaceGrow,
   envelopesToChat,
-  builderTurnsToChat,
   type LibraryCaseInput,
   type SpaceGrowCallbacks,
   type SpaceGrowChatMessage,

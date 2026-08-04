@@ -182,6 +182,11 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
     }
   }, []);
 
+  const followingRemoteRef = useRef(false);
+  followingRemoteRef.current = followingRemote;
+  const runStatusRef = useRef<string | null>(null);
+  runStatusRef.current = runStatus;
+
   const viewModelRef = useRef(viewModel);
   viewModelRef.current = viewModel;
 
@@ -194,16 +199,14 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       const a = argsRef.current;
       const rid = runIdRef.current;
       const spaceId = a.spaceId.trim();
-      if (!rid || !spaceId) {
-        throw new Error('无活跃 builder run，无法改图');
-      }
+      const sessionId = a.sessionId?.trim();
       const vm = viewModelRef.current;
       const base = vm
         ? draftFromViewModel(vm)
         : {
             groups: [{ id: 'g_default', label: '默认分区' }],
-            states: [],
-            edges: [],
+            states: [] as LogicDraftSlice['states'],
+            edges: [] as LogicDraftSlice['edges'],
           };
       const draft = typeof next === 'function' ? next(base) : next;
       setViewModel({
@@ -213,7 +216,7 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
         pendingStateIds: [],
         pendingEdgeIds: [],
         meta: {
-          runId: rid,
+          runId: rid ?? vm?.meta.runId ?? 'session',
           caseId: vm?.meta.caseId,
           episodeStatus: vm?.meta.episodeStatus,
           draftStats: {
@@ -224,11 +227,58 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
       });
       setDraftSaving(true);
       try {
-        const saved = await a.client.patchBuilderDraft(spaceId, rid, draft);
-        applySnapshot(saved);
-        if (saved.sessionId) {
-          await a.onSessionRefresh?.(saved.sessionId);
+        const live =
+          busyRef.current ||
+          followingRemoteRef.current ||
+          isLiveBuilderRunStatus(runStatusRef.current);
+        if (live && rid && spaceId) {
+          const saved = await a.client.patchBuilderDraft(spaceId, rid, draft);
+          applySnapshot(saved);
+          if (saved.sessionId) {
+            await a.onSessionRefresh?.(saved.sessionId);
+          }
+          return;
         }
+        if (!sessionId) {
+          throw new Error('请先选择 Session，再编辑生长图');
+        }
+        const sess = await a.client.patchSessionLogicGraph(sessionId, {
+          groups: draft.groups,
+          states: draft.states,
+          edges: draft.edges,
+          replace: true,
+        });
+        await a.onSessionRefresh?.(sess.sessionId);
+        setViewModel({
+          groups: (sess.groups?.length
+            ? sess.groups
+            : draft.groups
+          ).map((g) => ({ id: g.id, label: g.label })),
+          states: (sess.states ?? draft.states).map((s) => ({
+            id: s.id,
+            groupId: s.groupId,
+            label: s.label,
+            discriminators: s.discriminators,
+            ...(s.keyframeId ? { keyframeId: s.keyframeId } : {}),
+          })),
+          edges: (sess.edges ?? draft.edges).map((e) => ({
+            id: e.id,
+            fromStateId: e.fromStateId,
+            toStateId: e.toStateId,
+            action: e.action,
+          })),
+          pendingStateIds: [],
+          pendingEdgeIds: [],
+          meta: {
+            runId: rid ?? 'session',
+            caseId: vm?.meta.caseId,
+            episodeStatus: vm?.meta.episodeStatus,
+            draftStats: {
+              states: (sess.states ?? draft.states).length,
+              edges: (sess.edges ?? draft.edges).length,
+            },
+          },
+        });
       } finally {
         setDraftSaving(false);
       }

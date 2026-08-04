@@ -75,6 +75,8 @@ export type KeyframeAnnotateDrawerProps = {
   onRemoveNote: (noteId: string) => void;
   onRelabel?: () => void;
   onChangeTransitionAction: (transitionId: string, action: string) => void;
+  /** 逻辑图：删除边 */
+  onDeleteEdge?: (transitionId: string) => void;
   onDelete?: () => void;
   deleting?: boolean;
   onJumpTo: (keyframeId: string) => void;
@@ -506,6 +508,16 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
                     )
                   }
                 />
+                {!readOnly && props.onDeleteEdge ? (
+                  <button
+                    type="button"
+                    className="omc-btn link"
+                    title="删除此边"
+                    onClick={() => props.onDeleteEdge?.(e.transitionId)}
+                  >
+                    删
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -537,6 +549,16 @@ export function KeyframeAnnotateDrawer(props: KeyframeAnnotateDrawerProps) {
                 >
                   {e.toName}
                 </button>
+                {!readOnly && props.onDeleteEdge ? (
+                  <button
+                    type="button"
+                    className="omc-btn link"
+                    title="删除此边"
+                    onClick={() => props.onDeleteEdge?.(e.transitionId)}
+                  >
+                    删
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
