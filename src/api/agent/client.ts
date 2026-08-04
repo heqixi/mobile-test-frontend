@@ -102,7 +102,11 @@ export const agentClient = {
    * 传 null 清除绑定。
    */
   bindGoalSpace: async (
-    bind: { baseUrl: string; spaceIds: string[] } | null,
+    bind: {
+      baseUrl: string;
+      spaceIds: string[];
+      sessionId?: string;
+    } | null,
   ) => {
     return agent<{ ok: boolean; bound: boolean }>(
       '/api/agent/goal-space/bind',
@@ -198,6 +202,7 @@ export const agentClient = {
     const types = [
       'episode.started',
       'turn.user',
+      'turn.thinking',
       'turn.plan',
       'turn.playground_run',
       'turn.tool_result',
@@ -213,12 +218,10 @@ export const agentClient = {
 
     // 兜底：无 event 名时按 message（data 内仍有 type）
     es.onmessage = handle('message') as (ev: MessageEvent) => void;
+    // 仅在真正关闭时视为失败。CONNECTING 重连中的 error 是 EventSource 常态，
+    // 若也 onError → FE 每 6s 强制重建订阅 → 丢 turn.plan / playground_run。
     es.onerror = (err) => {
-      // CONNECTING=0 CONNECTING reconnect; CLOSED=2
       if (es.readyState === EventSource.CLOSED) {
-        options?.onError?.(err);
-      } else {
-        // 短暂断线重连中
         options?.onError?.(err);
       }
     };

@@ -522,6 +522,7 @@ export interface AgentInstructionRunState {
 export type AgentLoopEventType =
   | 'episode.started'
   | 'turn.user'
+  | 'turn.thinking'
   | 'turn.plan'
   | 'turn.playground_run'
   | 'turn.tool_result'
@@ -545,9 +546,11 @@ export interface AgentLoopEventDto {
   instructionId: string;
   round?: number;
   expectationPreview?: string;
-  /** turn.user */
-  phase?: 'plan';
+  /** turn.user / turn.thinking */
+  phase?: 'plan' | 'started' | 'delta' | 'ended';
   text?: string;
+  /** turn.thinking */
+  thinkingId?: string;
   /** turn.plan */
   strategy?: PlanStrategyDto;
   command?: string;
@@ -582,7 +585,7 @@ export interface AgentLoopEventDto {
 /** Playground / 编排对话气泡（含 Agent SSE） */
 export interface AgentChatMessage {
   id: string;
-  role: 'user' | 'system' | 'agent' | 'tool';
+  role: 'user' | 'system' | 'agent' | 'tool' | 'thinking';
   text: string;
   at: string;
   eventType?: string;
@@ -590,6 +593,10 @@ export interface AgentChatMessage {
   verdict?: string;
   /** 超长消息默认折叠 */
   collapsedByDefault?: boolean;
+  /** turn.thinking：同轮增量共用 */
+  thinkingId?: string;
+  /** turn.thinking：流式中 true → 展开；结束后 false → 自动折叠 */
+  thinkingStreaming?: boolean;
   /** Visual Evidence 标注图（内联 data URL） */
   imageUrl?: string;
   /** Visual Evidence 本地文件路径 / file:// */

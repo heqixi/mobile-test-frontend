@@ -66,8 +66,11 @@ export type GoalSpaceSessionDto = {
   sessionId: string;
   spaceId: string;
   status: string;
+  displayName?: string;
   cursorKeyframeId?: string;
   baseVersion?: string;
+  createdAt?: string;
+  updatedAt?: string;
   groups?: SpaceGroupDto[];
   states?: SpaceStateDto[];
   edges?: Array<{
@@ -287,6 +290,30 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         'POST',
         `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/groups`,
         input,
+      ),
+    /**
+     * 人工编辑生长逻辑图（Session SSOT）。
+     * replace=true 时整表替换 states/edges，用于增删改后回写。
+     */
+    patchSessionLogicGraph: (
+      sessionId: string,
+      patch: {
+        groups?: SpaceGroupDto[];
+        states?: SpaceStateDto[];
+        edges?: Array<{
+          id: string;
+          fromStateId: string;
+          toStateId: string;
+          action: string;
+        }>;
+        replace?: boolean;
+      },
+    ) =>
+      request<GoalSpaceSessionDto>(
+        baseUrl,
+        'PATCH',
+        `/api/goal-space/sessions/${encodeURIComponent(sessionId)}/logic-graph`,
+        patch,
       ),
     deleteKeyframe: (sessionId: string, keyframeId: string) =>
       request<GoalSpaceSessionDto>(
@@ -628,15 +655,10 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
     createBuilderRun: async (
       spaceId: string,
       input: {
-        mode?: 'llm' | 'device';
         sessionId?: string;
         fromVersion?: string;
         maxCases?: number;
         levels?: string[];
-        liveScreen?: {
-          screenshotBase64?: string;
-          capturedAt?: string;
-        };
         libraryCases?: Array<{
           caseId: string;
           title: string;
@@ -648,7 +670,7 @@ export function createGoalSpaceClient(options?: GoalSpaceClientOptions) {
         }>;
       },
     ) => {
-      // 经 working/grow：生长写在当前稿上
+      // 经 working/grow：生长写在当前稿上（draft/liveScreen 服务端按需取）
       const res = await request<{
         session?: { sessionId?: string };
         job?: GoalSpaceBuilderRunDetailDto;
@@ -842,39 +864,6 @@ export type GoalSpaceBuilderSseSnapshot = {
   draftStats?: { groups: number; states: number; edges: number };
 };
 
-export type GoalSpaceBuilderTurnDto =
-  | {
-      kind: 'propose';
-      at: string;
-      caseId: string;
-      stepIndex: number;
-      proposal: {
-        strategy: string;
-        evidence: string;
-        [key: string]: unknown;
-      };
-      llm?: { prompt: string; response: string };
-    }
-  | {
-      kind: 'sample_verify';
-      at: string;
-      plan: unknown;
-      observation: { result: string; evidence: string; [key: string]: unknown };
-    }
-  | {
-      kind: 'commit';
-      at: string;
-      addedStateIds: string[];
-      addedEdgeIds: string[];
-      stepBinding?: unknown;
-    }
-  | {
-      kind: 'case_advance';
-      at: string;
-      fromCaseId: string;
-      toCaseId?: string;
-    };
-
 export type GoalSpaceBuilderRunDto = {
   runId: string;
   status: string;
@@ -964,7 +953,6 @@ export type GoalSpaceBuilderRunDto = {
 };
 
 export type GoalSpaceBuilderRunDetailDto = GoalSpaceBuilderRunDto & {
-  turnsTail?: GoalSpaceBuilderTurnDto[];
   compiled?: {
     coverage: { bound: number; total: number; ratio: number };
     cases?: Array<{ caseId: string }>;
