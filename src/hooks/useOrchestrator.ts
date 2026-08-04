@@ -1637,10 +1637,16 @@ export function useOrchestrator() {
       activeStreamIdRef.current = streamId;
       agentAbortRequestedRef.current = false;
 
-      // SSE 断开时强制重建订阅，否则只有本地 system 气泡、收不到 turn.user
-      if (!agentSseOkRef.current) {
-        setSseEpoch((n) => n + 1);
-        await new Promise((r) => setTimeout(r, 400));
+      // 每次开跑强制重建 SSE：agent 重启后 EventSource 可能仍显示「已连接」但实际无订阅，
+      // 导致只有本地 boot 气泡、收不到 turn.* / playground_run。
+      agentSseOkRef.current = false;
+      setAgentSseOk(false);
+      setSseEpoch((n) => n + 1);
+      {
+        const deadline = Date.now() + 4_000;
+        while (!agentSseOkRef.current && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
       }
 
       const bootMessages: AgentChatMessage[] = [
