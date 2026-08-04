@@ -37,7 +37,7 @@ function useScreenshotDisplaySrc(url: string | null | undefined): {
 
     void (async () => {
       try {
-        const res = await fetch(target);
+        const res = await fetch(target, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         if (!blob.type.startsWith('image/') && blob.size < 32) {
@@ -93,6 +93,8 @@ function KeyframeNodeInner(props: NodeProps) {
     setBusy(true);
     try {
       await fn();
+    } catch {
+      /* 错误由上层 attachStateKeyframe / setStatus 展示 */
     } finally {
       setBusy(false);
     }
@@ -109,7 +111,7 @@ function KeyframeNodeInner(props: NodeProps) {
       {data.onTogglePin && (
         <button
           type="button"
-          className="omc-gs-node-pin"
+          className="omc-gs-node-pin nodrag nopan"
           data-active={pinned || undefined}
           title={
             pinned
@@ -121,6 +123,7 @@ function KeyframeNodeInner(props: NodeProps) {
             e.preventDefault();
             data.onTogglePin?.(data.keyframeId);
           }}
+          onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >
           📌
@@ -135,28 +138,40 @@ function KeyframeNodeInner(props: NodeProps) {
         }
       >
         {showShot ? (
-          <button
-            type="button"
-            className="omc-gs-node-shot-hit"
-            title="点击放大预览"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setLightbox(true);
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
+          <>
+            {/* 单击截图选中节点 → 侧栏编辑标签；放大走角标，勿 stopPropagation */}
             <img
+              className="omc-gs-node-shot-img"
               src={displaySrc!}
               alt={data.screenName}
               draggable={false}
+              title="单击选中并编辑标签"
               onLoad={(e) => {
                 const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
                 if (w > 0 && h > 0) setShotAspect(w / h);
               }}
               onError={() => setImgBroken(true)}
             />
-          </button>
+            <button
+              type="button"
+              className="omc-gs-node-shot-zoom nodrag nopan"
+              title="放大预览"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setLightbox(true);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden>
+                <path
+                  fill="currentColor"
+                  d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
+                />
+              </svg>
+            </button>
+          </>
         ) : (
           <div className="omc-gs-node-empty" aria-hidden>
             <svg
@@ -196,10 +211,10 @@ function KeyframeNodeInner(props: NodeProps) {
           </div>
         )}
         {canEdit && (
-          <div className="omc-gs-node-shot-actions">
+          <div className="omc-gs-node-shot-actions nodrag nopan">
             <button
               type="button"
-              className="omc-gs-node-shot-btn"
+              className="omc-gs-node-shot-btn nodrag nopan"
               title="实时截屏并设为 Keyframe"
               disabled={busy || !data.onCaptureKeyframe}
               onClick={(e) => {
@@ -209,6 +224,7 @@ function KeyframeNodeInner(props: NodeProps) {
                   await data.onCaptureKeyframe?.(stateKey);
                 });
               }}
+              onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
             >
               <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
@@ -220,7 +236,7 @@ function KeyframeNodeInner(props: NodeProps) {
             </button>
             <button
               type="button"
-              className="omc-gs-node-shot-btn"
+              className="omc-gs-node-shot-btn nodrag nopan"
               title="上传图片作为 Keyframe"
               disabled={busy || !data.onUploadKeyframe}
               onClick={(e) => {
@@ -228,6 +244,7 @@ function KeyframeNodeInner(props: NodeProps) {
                 e.preventDefault();
                 fileRef.current?.click();
               }}
+              onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
             >
               <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
@@ -241,7 +258,7 @@ function KeyframeNodeInner(props: NodeProps) {
               ref={fileRef}
               type="file"
               accept="image/*"
-              className="omc-gs-node-file"
+              className="omc-gs-node-file nodrag nopan"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = '';

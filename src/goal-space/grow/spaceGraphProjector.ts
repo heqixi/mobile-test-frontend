@@ -10,6 +10,7 @@ export type SpaceGraphViewModel = {
     groupId: string;
     label: string;
     discriminators?: string[];
+    summary?: string;
     keyframeId?: string;
   }>;
   edges: Array<{
@@ -37,6 +38,7 @@ export type BuilderRunForProject = {
       groupId: string;
       label: string;
       discriminators?: string[];
+      summary?: string;
       keyframeId?: string;
     }>;
     edges?: Array<{

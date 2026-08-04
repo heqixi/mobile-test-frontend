@@ -24,6 +24,7 @@ export type LogicDraftSlice = {
     groupId: string;
     label: string;
     discriminators?: string[];
+    summary?: string;
     keyframeId?: string;
   }>;
   edges: Array<{
@@ -63,6 +64,7 @@ function draftFromViewModel(vm: SpaceGraphViewModel): LogicDraftSlice {
       groupId: s.groupId,
       label: s.label,
       discriminators: s.discriminators,
+      ...(s.summary ? { summary: s.summary } : {}),
       ...(s.keyframeId ? { keyframeId: s.keyframeId } : {}),
     })),
     edges: vm.edges.map((e) => ({
@@ -259,6 +261,7 @@ export function useSpaceGrow(args: UseSpaceGrowArgs) {
             groupId: s.groupId,
             label: s.label,
             discriminators: s.discriminators,
+            ...('summary' in s && s.summary ? { summary: s.summary } : {}),
             ...(s.keyframeId ? { keyframeId: s.keyframeId } : {}),
           })),
           edges: (sess.edges ?? draft.edges).map((e) => ({

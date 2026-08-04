@@ -3208,20 +3208,15 @@ button.omc-library-session-badge-reset:disabled {
   user-select: none;
 }
 
-.omc-gs-drawer-child {
+.omc-gs-neighbor-add {
   display: flex;
-  flex-direction: column;
   gap: 8px;
-  margin: 10px 0;
-  padding: 8px 0;
-  border-top: 1px solid #e2e8f0;
+  margin: 10px 0 4px;
 }
 
-.omc-gs-drawer-child h5 {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 700;
-  color: #0f172a;
+.omc-gs-neighbor-add .omc-btn {
+  flex: 1;
+  min-width: 0;
 }
 
 .omc-gs-drawer-sample {
@@ -3381,12 +3376,35 @@ button.omc-library-session-badge-reset:disabled {
   cursor: zoom-in;
 }
 
+.omc-gs-node-shot-img,
 .omc-gs-node-shot img {
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
   pointer-events: none;
+}
+
+.omc-gs-node-shot-zoom {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.omc-gs-node-shot-zoom:hover {
+  background: rgba(15, 23, 42, 0.92);
 }
 
 .omc-gs-node-empty {
@@ -3756,6 +3774,22 @@ button.omc-library-session-badge-reset:disabled {
 }
 
 .omc-gs-screenname-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.omc-gs-group-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.omc-gs-group-row select {
+  flex: 1.2;
+  min-width: 0;
+}
+
+.omc-gs-group-row input {
   flex: 1;
   min-width: 0;
 }

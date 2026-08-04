@@ -2806,9 +2806,14 @@ export function useOrchestrator() {
   );
 
   const stopAgent = useCallback(async () => {
+    // 递增 generation 会让进行中的 runLibraryCase finally 跳过清理；
+    // 因此这里必须主动清 loading，否则暂停后「继续」会一直被 busy 禁用。
     libraryRunGenerationRef.current += 1;
     const streamId = activeStreamIdRef.current;
     agentAbortRequestedRef.current = true;
+    setActiveInstructionId(null);
+    setLoading(false);
+    setAgentLoading(false);
     try {
       const tasks: Promise<unknown>[] = [
         executorClient.abort('aborted by user'),

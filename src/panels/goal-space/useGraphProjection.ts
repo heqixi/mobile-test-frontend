@@ -330,20 +330,22 @@ export function useGraphProjection(
           type: 'keyframe',
           position: { x: 0, y: 0 },
           data: {
-            keyframeId: kf.keyframeId,
-            screenName: kf.screenName,
-            caption: kf.caption,
-            screenshotUrl,
-            roles,
-            groupId: kf.groupId,
-            stateId: kf.stateId,
-            pinned: highlight.pinnedId === kf.keyframeId,
-            onTogglePin: highlight.onTogglePin,
-            matchScore:
-              highlight.liveId === kf.keyframeId
-                ? (highlight.liveScore ?? undefined)
-                : undefined,
-          },
+              keyframeId: kf.keyframeId,
+              screenName: kf.screenName,
+              caption: kf.caption,
+              screenshotUrl,
+              roles,
+              groupId: kf.groupId,
+              stateId: kf.stateId,
+              pinned: highlight.pinnedId === kf.keyframeId,
+              onTogglePin: highlight.onTogglePin,
+              onCaptureKeyframe: highlight.onCaptureKeyframe,
+              onUploadKeyframe: highlight.onUploadKeyframe,
+              matchScore:
+                highlight.liveId === kf.keyframeId
+                  ? (highlight.liveScore ?? undefined)
+                  : undefined,
+            },
         };
       },
     );

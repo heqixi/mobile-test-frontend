@@ -14,7 +14,7 @@ import {
   createPlaygroundDeviceVerify,
   useSpaceGrow,
 } from '../../goal-space/grow';
-import { KeyframeAnnotateDrawer, type AddEdgeInput } from './KeyframeAnnotateDrawer';
+import { KeyframeAnnotateDrawer } from './KeyframeAnnotateDrawer';
 import { LiveMatchStatusBar } from './LiveMatchStatusBar';
 import { SpaceGraphPreview } from './SpaceGraphPreview';
 import {
@@ -124,16 +124,15 @@ export function GoalSpacePanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [annotateDraft, setAnnotateDraft] = useState<{
     screenName: string;
-    tags: string[];
     groupId: string;
+    summary: string;
   } | null>(null);
   const [annotateSaving, setAnnotateSaving] = useState(false);
   const [annotateDeleting, setAnnotateDeleting] = useState(false);
   const [annotateLabeling, setAnnotateLabeling] = useState(false);
   const [annotateError, setAnnotateError] = useState<string | null>(null);
   const [annotateSaveHint, setAnnotateSaveHint] = useState<string | null>(null);
-  const [addingChild, setAddingChild] = useState(false);
-  const [addingEdge, setAddingEdge] = useState(false);
+  const [addingNeighbor, setAddingNeighbor] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [pinnedKeyframeId, setPinnedKeyframeId] = useState<string | null>(null);
@@ -603,10 +602,10 @@ export function GoalSpacePanel({
     });
   }, []);
 
-  /** State 节点：截屏或上传 → 绑定/替换 Keyframe */
+  /** State / Keyframe 节点：截屏或上传 → 绑定/替换 Keyframe */
   const attachStateKeyframe = useCallback(
     async (
-      stateId: string,
+      stateOrKeyframeId: string,
       mode: 'capture' | 'upload',
       file?: File,
     ) => {
@@ -615,22 +614,32 @@ export function GoalSpacePanel({
         return;
       }
       const logicState =
-        grow.viewModel?.states.find((s) => s.id === stateId) ??
-        session?.states?.find((s) => s.id === stateId);
+        grow.viewModel?.states.find((s) => s.id === stateOrKeyframeId) ??
+        session?.states?.find((s) => s.id === stateOrKeyframeId);
       const existingKfId =
         logicState && 'keyframeId' in logicState
           ? (logicState as { keyframeId?: string }).keyframeId
           : undefined;
-      const linked =
+      const byState =
         existingKfId ??
-        session?.keyframes.find((k) => k.stateId === stateId)?.keyframeId;
+        session?.keyframes.find((k) => k.stateId === stateOrKeyframeId)
+          ?.keyframeId;
+      const byKeyframe = session?.keyframes.some(
+        (k) => k.keyframeId === stateOrKeyframeId,
+      )
+        ? stateOrKeyframeId
+        : undefined;
+      const linked = byState ?? byKeyframe;
+      const stateId = logicState?.id ?? (byState ? stateOrKeyframeId : undefined);
 
       let screenshotBase64: string | undefined;
       if (mode === 'capture') {
         const shot = await executorClient.getDeviceScreenshot();
         screenshotBase64 = shot?.dataUrl;
         if (!screenshotBase64) {
-          setStatus('未能获取设备截屏');
+          setStatus(
+            `未能获取设备截屏${shot?.error ? `：${shot.error}` : ''}`,
+          );
           return;
         }
       } else {
@@ -647,12 +656,12 @@ export function GoalSpacePanel({
           await client.updateKeyframe(sessionId, linked, {
             screenshotBase64,
             stateId,
-            screenName: logicState?.label || stateId,
+            screenName: logicState?.label || undefined,
             groupId: logicState?.groupId,
           });
         } else {
           const created = await client.markKeyframe(sessionId, {
-            screenName: logicState?.label || stateId,
+            screenName: logicState?.label || stateOrKeyframeId,
             screenshotBase64,
             groupId: logicState?.groupId,
             stateId,
@@ -660,7 +669,7 @@ export function GoalSpacePanel({
           keyframeId = created.keyframeId;
         }
 
-        if (grow.runId && keyframeId) {
+        if (grow.runId && keyframeId && stateId) {
           await grow.patchDraft((prev) => ({
             ...prev,
             states: prev.states.map((s) =>
@@ -672,11 +681,12 @@ export function GoalSpacePanel({
         await refreshSession(sessionId, { syncFromFromCursor: false });
         setStatus(
           mode === 'capture'
-            ? `已截屏并绑定 Keyframe → ${logicState?.label || stateId}`
-            : `已上传并绑定 Keyframe → ${logicState?.label || stateId}`,
+            ? `已截屏并绑定 Keyframe → ${logicState?.label || stateOrKeyframeId}`
+            : `已上传并绑定 Keyframe → ${logicState?.label || stateOrKeyframeId}`,
         );
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
+        throw e;
       }
     },
     [
@@ -723,11 +733,11 @@ export function GoalSpacePanel({
             }
           : undefined,
       onCaptureKeyframe: sessionOpen
-        ? (stateId: string) => void attachStateKeyframe(stateId, 'capture')
+        ? (stateId: string) => attachStateKeyframe(stateId, 'capture')
         : undefined,
       onUploadKeyframe: sessionOpen
         ? (stateId: string, file: File) =>
-            void attachStateKeyframe(stateId, 'upload', file)
+            attachStateKeyframe(stateId, 'upload', file)
         : undefined,
     }),
     [
@@ -783,11 +793,33 @@ export function GoalSpacePanel({
   }, [pinnedKeyframeId, session]);
 
   const selectedLogicState = useMemo(() => {
-    if (!selectedId || !grow.viewModel) return null;
-    return grow.viewModel.states.find((s) => s.id === selectedId) ?? null;
-  }, [selectedId, grow.viewModel]);
+    if (!selectedId) return null;
+    return (
+      grow.viewModel?.states.find((s) => s.id === selectedId) ??
+      session?.states?.find((s) => s.id === selectedId) ??
+      null
+    );
+  }, [selectedId, grow.viewModel, session?.states]);
 
   const logicEditMode = Boolean(selectedLogicState);
+
+  const logicGraph = useMemo(() => {
+    if (grow.viewModel?.states?.length) {
+      return {
+        groups: grow.viewModel.groups,
+        states: grow.viewModel.states,
+        edges: grow.viewModel.edges,
+      };
+    }
+    if (session?.states?.length) {
+      return {
+        groups: session.groups ?? [],
+        states: session.states,
+        edges: session.edges ?? [],
+      };
+    }
+    return null;
+  }, [grow.viewModel, session?.groups, session?.states, session?.edges]);
 
   const selectedKeyframe = useMemo(() => {
     if (logicEditMode) return null;
@@ -799,10 +831,10 @@ export function GoalSpacePanel({
 
   const inbound = useMemo(() => {
     if (!selectedId) return [];
-    if (logicEditMode && grow.viewModel) {
+    if (logicEditMode && logicGraph) {
       const nameOf = (id: string) =>
-        grow.viewModel!.states.find((s) => s.id === id)?.label ?? id.slice(0, 8);
-      return grow.viewModel.edges
+        logicGraph.states.find((s) => s.id === id)?.label ?? id.slice(0, 8);
+      return logicGraph.edges
         .filter((e) => e.toStateId === selectedId)
         .map((e) => ({
           transitionId: e.id,
@@ -823,14 +855,14 @@ export function GoalSpacePanel({
         action: t.action,
         fromName: nameOf(t.fromKeyframeId),
       }));
-  }, [selectedId, activeGraph, logicEditMode, grow.viewModel]);
+  }, [selectedId, activeGraph, logicEditMode, logicGraph]);
 
   const outbound = useMemo(() => {
     if (!selectedId) return [];
-    if (logicEditMode && grow.viewModel) {
+    if (logicEditMode && logicGraph) {
       const nameOf = (id: string) =>
-        grow.viewModel!.states.find((s) => s.id === id)?.label ?? id.slice(0, 8);
-      return grow.viewModel.edges
+        logicGraph.states.find((s) => s.id === id)?.label ?? id.slice(0, 8);
+      return logicGraph.edges
         .filter((e) => e.fromStateId === selectedId)
         .map((e) => ({
           transitionId: e.id,
@@ -851,16 +883,30 @@ export function GoalSpacePanel({
         action: t.action,
         toName: nameOf(t.toKeyframeId),
       }));
-  }, [selectedId, activeGraph, logicEditMode, grow.viewModel]);
+  }, [selectedId, activeGraph, logicEditMode, logicGraph]);
 
   const openAnnotate = useCallback(
     (nodeId: string) => {
-      const logic = grow.viewModel?.states.find((s) => s.id === nodeId);
+      const logic =
+        grow.viewModel?.states.find((s) => s.id === nodeId) ??
+        session?.states?.find((s) => s.id === nodeId);
       if (logic) {
+        const linked =
+          (logic.keyframeId
+            ? activeGraph?.keyframes.find((k) => k.keyframeId === logic.keyframeId)
+            : undefined) ??
+          activeGraph?.keyframes.find((k) => k.stateId === logic.id);
+        const fromNotes =
+          linked?.notes
+            ?.map((n) => n.body?.trim())
+            .filter(Boolean)
+            .join('\n') ||
+          linked?.caption?.trim() ||
+          '';
         const draft = {
           screenName: logic.label,
-          tags: logic.discriminators ?? [],
           groupId: logic.groupId ?? '',
+          summary: logic.summary?.trim() || fromNotes,
         };
         setSelectedId(nodeId);
         setAnnotateDraft(draft);
@@ -873,8 +919,8 @@ export function GoalSpacePanel({
       if (!kf) return;
       const draft = {
         screenName: kf.screenName,
-        tags: kf.tags ?? [],
         groupId: kf.groupId ?? '',
+        summary: '',
       };
       setSelectedId(nodeId);
       setAnnotateDraft(draft);
@@ -882,7 +928,7 @@ export function GoalSpacePanel({
       setAnnotateError(null);
       setAnnotateSaveHint(null);
     },
-    [activeGraph, grow.viewModel],
+    [activeGraph, grow.viewModel, session?.states],
   );
 
   useEffect(() => {
@@ -891,21 +937,50 @@ export function GoalSpacePanel({
     if (snap === keyframeSavedSnap.current) return;
 
     const saveLogic =
-      Boolean(grow.viewModel?.states.some((s) => s.id === selectedId))
+      Boolean(
+        grow.viewModel?.states.some((s) => s.id === selectedId) ||
+          session?.states?.some((s) => s.id === selectedId),
+      )
         ? async () => {
-            await grow.patchDraft((prev) => ({
-              ...prev,
-              states: prev.states.map((s) =>
-                s.id === selectedId
-                  ? {
-                      ...s,
-                      label: annotateDraft.screenName.trim() || s.label,
-                      groupId: annotateDraft.groupId || s.groupId,
-                      discriminators: annotateDraft.tags,
-                    }
-                  : s,
-              ),
-            }));
+            await grow.patchDraft((prev) => {
+              const seeded =
+                prev.states.some((s) => s.id === selectedId) ||
+                prev.states.length > 0
+                  ? prev
+                  : {
+                      groups: (session?.groups ?? prev.groups).map((g) => ({
+                        id: g.id,
+                        label: g.label,
+                      })),
+                      states: (session?.states ?? []).map((s) => ({
+                        id: s.id,
+                        groupId: s.groupId,
+                        label: s.label,
+                        discriminators: s.discriminators,
+                        summary: s.summary,
+                        ...(s.keyframeId ? { keyframeId: s.keyframeId } : {}),
+                      })),
+                      edges: (session?.edges ?? []).map((e) => ({
+                        id: e.id,
+                        fromStateId: e.fromStateId,
+                        toStateId: e.toStateId,
+                        action: e.action,
+                      })),
+                    };
+              return {
+                ...seeded,
+                states: seeded.states.map((s) =>
+                  s.id === selectedId
+                    ? {
+                        ...s,
+                        label: annotateDraft.screenName.trim() || s.label,
+                        groupId: annotateDraft.groupId || s.groupId,
+                        summary: annotateDraft.summary.trim() || undefined,
+                      }
+                    : s,
+                ),
+              };
+            });
           }
         : null;
 
@@ -914,7 +989,6 @@ export function GoalSpacePanel({
         ? async () => {
             await client.updateKeyframe(sessionId!, selectedId, {
               screenName: annotateDraft.screenName,
-              tags: annotateDraft.tags,
               groupId: annotateDraft.groupId || undefined,
             });
             setSession((prev) => {
@@ -926,7 +1000,6 @@ export function GoalSpacePanel({
                     ? {
                         ...k,
                         screenName: annotateDraft.screenName,
-                        tags: annotateDraft.tags,
                         groupId: annotateDraft.groupId || k.groupId,
                         updatedAt: new Date().toISOString(),
                       }
@@ -949,7 +1022,6 @@ export function GoalSpacePanel({
               selectedId,
               {
                 screenName: annotateDraft.screenName,
-                tags: annotateDraft.tags,
                 groupId: annotateDraft.groupId || undefined,
               },
             );
@@ -962,7 +1034,6 @@ export function GoalSpacePanel({
                     ? {
                         ...k,
                         screenName: annotateDraft.screenName,
-                        tags: annotateDraft.tags,
                         groupId: annotateDraft.groupId || k.groupId,
                         updatedAt: new Date().toISOString(),
                       }
@@ -1002,6 +1073,7 @@ export function GoalSpacePanel({
     grow.runId,
     grow.viewModel,
     grow.patchDraft,
+    session?.states,
   ]);
 
   const patchNoteLocal = useCallback(
@@ -1021,10 +1093,37 @@ export function GoalSpacePanel({
           );
           return { ...k, notes: nextNotes };
         });
-      if (draftMode) {
-        setSession((prev) =>
-          prev ? { ...prev, keyframes: mapKeyframes(prev.keyframes) } : prev,
+      const deriveCaption = (notes: KeyframeNoteDto[]) => {
+        const captionNote = notes.find((n) => n.kind === 'caption');
+        if (captionNote?.body?.trim()) return captionNote.body.trim();
+        return notes
+          .map((n) => n.body.trim())
+          .filter(Boolean)
+          .join('\n');
+      };
+      const syncStates = (
+        states: NonNullable<GoalSpaceSessionDto['states']> | undefined,
+        keyframes: GoalSpaceSessionDto['keyframes'],
+      ) => {
+        if (!states?.length || !nextNotes) return states;
+        const kf = keyframes.find((k) => k.keyframeId === selectedId);
+        const caption = deriveCaption(nextNotes);
+        return states.map((s) =>
+          s.id === kf?.stateId || s.keyframeId === selectedId
+            ? { ...s, summary: caption || undefined }
+            : s,
         );
+      };
+      if (draftMode) {
+        setSession((prev) => {
+          if (!prev) return prev;
+          const keyframes = mapKeyframes(prev.keyframes);
+          return {
+            ...prev,
+            keyframes,
+            states: syncStates(prev.states, keyframes),
+          };
+        });
       } else {
         setVersionGraph((prev) =>
           prev ? { ...prev, keyframes: mapKeyframes(prev.keyframes) } : prev,
@@ -1218,14 +1317,14 @@ export function GoalSpacePanel({
       if (kf) {
         setAnnotateDraft({
           screenName: kf.screenName,
-          tags: kf.tags ?? [],
           groupId: kf.groupId ?? '',
+          summary: '',
         });
         keyframeSavedSnap.current = JSON.stringify({
           keyframeId: selectedId,
           screenName: kf.screenName,
-          tags: kf.tags ?? [],
           groupId: kf.groupId ?? '',
+          summary: '',
         });
       }
       setAnnotateSaveHint('已重新标注');
@@ -1403,20 +1502,23 @@ export function GoalSpacePanel({
     ],
   );
 
-  const onAddChild = useCallback(
-    async (input: { screenName: string; edgeAction: string }) => {
+  const onAddNeighbor = useCallback(
+    async (direction: 'forward' | 'backward') => {
       if (!selectedId) return;
-      setAddingChild(true);
+      setAddingNeighbor(true);
       setAnnotateError(null);
+      const isForward = direction === 'forward';
       try {
         if (logicEditMode) {
-          // 逻辑图侧栏已用 onAddLogicEdge；此处保留兜底
           const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
           const groupId =
             annotateDraft?.groupId?.trim() ||
             selectedLogicState?.groupId ||
             'g_default';
+          const label = `新状态 ${(grow.viewModel?.states.length ?? 0) + 1}`;
+          const fromStateId = isForward ? selectedId : newId;
+          const toStateId = isForward ? newId : selectedId;
           await grow.patchDraft((prev) => ({
             ...prev,
             groups: prev.groups.some((g) => g.id === groupId)
@@ -1427,7 +1529,7 @@ export function GoalSpacePanel({
               {
                 id: newId,
                 groupId,
-                label: input.screenName.trim() || newId,
+                label,
                 discriminators: [],
               },
             ],
@@ -1435,73 +1537,95 @@ export function GoalSpacePanel({
               ...prev.edges,
               {
                 id: edgeId,
-                fromStateId: selectedId,
-                toStateId: newId,
-                action: input.edgeAction.trim() || '未命名动作',
+                fromStateId,
+                toStateId,
+                action: '未命名动作',
               },
             ],
           }));
-          openAnnotate(newId);
-          setAnnotateSaveHint('已添加子 State');
+          setAnnotateSaveHint(isForward ? '已添加前向节点' : '已添加后向节点');
+          setStatus(isForward ? '已添加前向节点' : '已添加后向节点');
           return;
         }
+
+        const screenName = `新节点 ${(activeGraph?.keyframes.length ?? 0) + 1}`;
+        const groupId = annotateDraft?.groupId?.trim() || undefined;
+        const action = '未命名动作';
+
         if (draftMode) {
           if (!sessionId || !sessionOpen) return;
           const created = await client.markKeyframe(sessionId, {
-            screenName: input.screenName,
-            groupId: annotateDraft?.groupId?.trim() || undefined,
+            screenName,
+            groupId,
           });
           await client.recordTransition(sessionId, {
-            fromKeyframeId: selectedId,
-            toKeyframeId: created.keyframeId,
-            action: input.edgeAction.trim() || '未命名转移',
+            fromKeyframeId: isForward ? selectedId : created.keyframeId,
+            toKeyframeId: isForward ? created.keyframeId : selectedId,
+            action,
           });
           await refreshSession(sessionId, { syncFromFromCursor: false });
-          openAnnotate(created.keyframeId);
-          setStatus('已添加子节点');
+          setStatus(isForward ? '已添加前向节点' : '已添加后向节点');
           return;
         }
+
         if (!spaceId || !selectedVersion) return;
         const parent = versionGraph?.keyframes.find(
           (k) => k.keyframeId === selectedId,
         );
-        const result = await client.createVersionKeyframe(
-          spaceId,
-          selectedVersion,
-          {
-            screenName: input.screenName,
-            groupId:
-              annotateDraft?.groupId?.trim() || parent?.groupId || undefined,
-            parentKeyframeId: selectedId,
-            edgeAction: input.edgeAction.trim() || '未命名转移',
-          },
-        );
-        setVersionGraph(result.graph);
-        if (result.keyframe?.keyframeId) {
-          openAnnotate(result.keyframe.keyframeId);
+        if (isForward) {
+          const result = await client.createVersionKeyframe(
+            spaceId,
+            selectedVersion,
+            {
+              screenName,
+              groupId: groupId || parent?.groupId || undefined,
+              parentKeyframeId: selectedId,
+              edgeAction: action,
+            },
+          );
+          setVersionGraph(result.graph);
+        } else {
+          const created = await client.createVersionKeyframe(
+            spaceId,
+            selectedVersion,
+            {
+              screenName,
+              groupId: groupId || parent?.groupId || undefined,
+            },
+          );
+          const withEdge = await client.createVersionTransition(
+            spaceId,
+            selectedVersion,
+            {
+              fromKeyframeId: created.keyframe.keyframeId,
+              toKeyframeId: selectedId,
+              action,
+            },
+          );
+          setVersionGraph(withEdge.graph ?? created.graph);
         }
-        setStatus('已添加子节点');
+        setStatus(isForward ? '已添加前向节点' : '已添加后向节点');
       } catch (e) {
         setAnnotateError(e instanceof Error ? e.message : String(e));
       } finally {
-        setAddingChild(false);
+        setAddingNeighbor(false);
       }
     },
     [
       selectedId,
+      logicEditMode,
+      annotateDraft?.groupId,
+      selectedLogicState?.groupId,
+      grow,
+      activeGraph?.keyframes.length,
       draftMode,
       sessionId,
       sessionOpen,
       client,
-      annotateDraft?.groupId,
       refreshSession,
-      openAnnotate,
       spaceId,
       selectedVersion,
       versionGraph?.keyframes,
-      logicEditMode,
-      grow,
-      selectedLogicState?.groupId,
     ],
   );
 
@@ -1665,7 +1789,7 @@ export function GoalSpacePanel({
           },
         ],
       }));
-      const draft = { screenName: label, tags: [] as string[], groupId };
+      const draft = { screenName: label, groupId, summary: '' };
       setSelectedId(newId);
       setAnnotateDraft(draft);
       keyframeSavedSnap.current = JSON.stringify({
@@ -1694,117 +1818,6 @@ export function GoalSpacePanel({
         );
     },
     [canEditLogic, grow],
-  );
-
-  const onAddLogicEdge = useCallback(
-    async (input: AddEdgeInput) => {
-      if (!canEditLogic || !selectedId) return;
-      const action = input.edgeAction.trim() || '未命名动作';
-      const groupId =
-        annotateDraft?.groupId?.trim() ||
-        selectedLogicState?.groupId ||
-        'g_default';
-
-      setAddingEdge(true);
-      setAnnotateError(null);
-      try {
-        if (input.mode === 'existing') {
-          const otherId = input.otherStateId?.trim();
-          if (!otherId || otherId === selectedId) {
-            setAnnotateError('请选择对端 State');
-            return;
-          }
-          const fromStateId = input.direction === 'in' ? otherId : selectedId;
-          const toStateId = input.direction === 'in' ? selectedId : otherId;
-          let duplicated = false;
-          await grow.patchDraft((prev) => {
-            if (
-              prev.edges.some(
-                (e) =>
-                  e.fromStateId === fromStateId && e.toStateId === toStateId,
-              )
-            ) {
-              duplicated = true;
-              return prev;
-            }
-            const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-            return {
-              ...prev,
-              edges: [
-                ...prev.edges,
-                {
-                  id: edgeId,
-                  fromStateId,
-                  toStateId,
-                  action,
-                },
-              ],
-            };
-          });
-          if (duplicated) {
-            setAnnotateError('已存在相同方向的边');
-            return;
-          }
-          setAnnotateSaveHint(
-            input.direction === 'in' ? '已添加入边' : '已添加出边',
-          );
-          return;
-        }
-
-        const label = input.newStateLabel?.trim();
-        if (!label) {
-          setAnnotateError('请填写新 State 标签');
-          return;
-        }
-        const newId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        const edgeId = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        const fromStateId = input.direction === 'in' ? newId : selectedId;
-        const toStateId = input.direction === 'in' ? selectedId : newId;
-
-        await grow.patchDraft((prev) => ({
-          ...prev,
-          groups: prev.groups.some((g) => g.id === groupId)
-            ? prev.groups
-            : [...prev.groups, { id: groupId, label: groupId }],
-          states: [
-            ...prev.states,
-            {
-              id: newId,
-              groupId,
-              label,
-              discriminators: [],
-            },
-          ],
-          edges: [
-            ...prev.edges,
-            {
-              id: edgeId,
-              fromStateId,
-              toStateId,
-              action,
-            },
-          ],
-        }));
-        openAnnotate(newId);
-        setAnnotateSaveHint(
-          input.direction === 'in'
-            ? '已新建源 State 并入边'
-            : '已新建目标 State 并出边',
-        );
-      } catch (e) {
-        setAnnotateError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setAddingEdge(false);
-      }
-    },
-    [
-      canEditLogic,
-      selectedId,
-      annotateDraft?.groupId,
-      selectedLogicState?.groupId,
-      grow,
-      openAnnotate,
-    ],
   );
 
   /** 置顶临时空 Space + 服务端已有 Space */
@@ -2437,51 +2450,6 @@ export function GoalSpacePanel({
       <div className="omc-gs-workspace">
         <KeyframeAnnotateDrawer
           open={Boolean(grow.viewModel) || Boolean(sessionId)}
-          sampleForm={
-            !logicEditMode && sessionId
-              ? {
-                  groupId: markGroupId,
-                  groups: session?.groups ?? [],
-                  newGroupLabel,
-                  screenName,
-                  caption,
-                  action,
-                  fromId,
-                  keyframeOptions: (session?.keyframes ?? []).map((k) => ({
-                    id: k.keyframeId,
-                    label: k.screenName || k.keyframeId.slice(0, 8),
-                  })),
-                  busy,
-                  onChangeGroupId: setMarkGroupId,
-                  onChangeNewGroupLabel: setNewGroupLabel,
-                  onAddGroup: () => {
-                    if (!sessionId || !newGroupLabel.trim()) return;
-                    void (async () => {
-                      setBusy(true);
-                      try {
-                        const g = await client.upsertGroup(sessionId, {
-                          label: newGroupLabel.trim(),
-                        });
-                        setNewGroupLabel('');
-                        setMarkGroupId(g.id);
-                        await refreshSession(sessionId, {
-                          syncFromFromCursor: false,
-                        });
-                        setStatus(`已添加 Group ${g.label}`);
-                      } catch (e) {
-                        setStatus(e instanceof Error ? e.message : String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })();
-                  },
-                  onChangeScreenName: setScreenName,
-                  onChangeCaption: setCaption,
-                  onChangeAction: setAction,
-                  onChangeFromId: setFromId,
-                }
-              : null
-          }
           readOnly={false}
           logicMode={logicEditMode}
           keyframe={
@@ -2489,30 +2457,23 @@ export function GoalSpacePanel({
               ? {
                   keyframeId: selectedLogicState.id,
                   screenName: annotateDraft.screenName,
-                  tags: annotateDraft.tags,
                   groupId: annotateDraft.groupId,
+                  summary: annotateDraft.summary,
                   notes: [],
-                  screenshotUrl: null,
                 }
               : selectedKeyframe && annotateDraft
                 ? {
                     keyframeId: selectedKeyframe.keyframeId,
                     screenName: annotateDraft.screenName,
-                    tags: annotateDraft.tags,
                     groupId: annotateDraft.groupId,
                     notes: selectedKeyframe.notes ?? [],
-                    screenshotUrl: selectedKeyframe.screenshot?.uri
-                      ? resolveScreenshotUrl(
-                          selectedKeyframe.keyframeId,
-                          selectedKeyframe.updatedAt ??
-                            selectedKeyframe.createdAt,
-                        )
-                      : null,
                   }
                 : null
           }
           groups={
-            logicEditMode ? grow.viewModel?.groups : session?.groups
+            logicEditMode
+              ? logicGraph?.groups ?? grow.viewModel?.groups
+              : session?.groups
           }
           inbound={inbound}
           outbound={outbound}
@@ -2557,8 +2518,8 @@ export function GoalSpacePanel({
                 : undefined
           }
           addingGroup={addingGroup}
-          onChangeTags={(tags) =>
-            setAnnotateDraft((prev) => (prev ? { ...prev, tags } : prev))
+          onChangeSummary={(summary) =>
+            setAnnotateDraft((prev) => (prev ? { ...prev, summary } : prev))
           }
           onAddNote={() => void onAddNote()}
           onChangeNote={onChangeNote}
@@ -2586,28 +2547,16 @@ export function GoalSpacePanel({
           onSetAsFrom={
             !logicEditMode ? (id) => setFromId(id) : undefined
           }
-          onAddChild={
+          onAddNeighbor={
             logicEditMode
-              ? undefined
-              : sessionOpen
-                ? (input) => void onAddChild(input)
+              ? canEditLogic
+                ? (dir) => void onAddNeighbor(dir)
+                : undefined
+              : sessionOpen || (!draftMode && Boolean(selectedVersion))
+                ? (dir) => void onAddNeighbor(dir)
                 : undefined
           }
-          addingChild={addingChild}
-          stateOptions={
-            logicEditMode
-              ? (grow.viewModel?.states ?? []).map((s) => ({
-                  id: s.id,
-                  label: s.label || s.id.slice(0, 8),
-                }))
-              : undefined
-          }
-          onAddEdge={
-            logicEditMode && canEditLogic
-              ? (input) => void onAddLogicEdge(input)
-              : undefined
-          }
-          addingEdge={addingEdge}
+          addingNeighbor={addingNeighbor}
         />
         <SpaceGraphPreview
           growViewModel={grow.viewModel}
